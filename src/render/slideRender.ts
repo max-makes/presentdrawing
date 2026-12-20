@@ -1,4 +1,4 @@
-import { drawStroke } from '../canvas/strokeRender'
+import { drawShape, drawStroke } from '../canvas/strokeRender'
 import { SLIDE_HEIGHT, SLIDE_WIDTH, type Slide, type SlideElement } from '../model/types'
 
 /**
@@ -27,6 +27,7 @@ export function drawSlide(
 
 export function drawElement(ctx: CanvasRenderingContext2D, el: SlideElement) {
   if (el.type === 'stroke') drawStroke(ctx, el)
+  else if (el.type === 'shape') drawShape(ctx, el)
 }
 
 /** Vorschaubild einer Slide in gegebener Breite. */

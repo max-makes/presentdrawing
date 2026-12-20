@@ -125,3 +125,70 @@ export const ShareIcon = () => (
     <path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" />
   </svg>
 )
+
+export const LassoIcon = () => (
+  <svg {...common}>
+    <path d="M7 22a5 5 0 0 1-2-4" />
+    <path d="M3.3 14A6.8 6.8 0 0 1 2 10c0-4.4 4.5-8 10-8s10 3.6 10 8-4.5 8-10 8a12 12 0 0 1-5-1" strokeDasharray="3 3" />
+    <path d="M5 18a2 2 0 1 0 0-4 2 2 0 0 0 0 4z" />
+  </svg>
+)
+
+export const ShapesIcon = () => (
+  <svg {...common}>
+    <rect x="3" y="12" width="9" height="9" rx="1" />
+    <circle cx="16.5" cy="7.5" r="4.5" />
+  </svg>
+)
+
+export const LayersIcon = () => (
+  <svg {...common}>
+    <path d="m12 2 10 5-10 5L2 7z" />
+    <path d="m2 12 10 5 10-5" />
+    <path d="m2 17 10 5 10-5" />
+  </svg>
+)
+
+export const EyeIcon = ({ off = false }: { off?: boolean }) => (
+  <svg {...common}>
+    <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+    <circle cx="12" cy="12" r="3" />
+    {off && <path d="M3 3l18 18" />}
+  </svg>
+)
+
+export const LockIcon = ({ open = false }: { open?: boolean }) => (
+  <svg {...common}>
+    <rect x="4" y="11" width="16" height="10" rx="2" />
+    <path d={open ? 'M8 11V7a4 4 0 0 1 7.5-2' : 'M8 11V7a4 4 0 0 1 8 0v4'} />
+  </svg>
+)
+
+export const UpIcon = () => (
+  <svg {...common}>
+    <path d="m18 15-6-6-6 6" />
+  </svg>
+)
+
+export const DownIcon = () => (
+  <svg {...common}>
+    <path d="m6 9 6 6 6-6" />
+  </svg>
+)
+
+export const PaletteIcon = () => (
+  <svg {...common}>
+    <circle cx="13.5" cy="6.5" r="1.2" fill="currentColor" />
+    <circle cx="17.5" cy="10.5" r="1.2" fill="currentColor" />
+    <circle cx="8.5" cy="7.5" r="1.2" fill="currentColor" />
+    <circle cx="6.5" cy="12.5" r="1.2" fill="currentColor" />
+    <path d="M12 2a10 10 0 0 0 0 20c1 0 1.7-.8 1.7-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.8-1.7 1.7-1.7H16a6 6 0 0 0 6-6c0-4.4-4.5-8.2-10-8.2z" />
+  </svg>
+)
+
+export const EditIcon = () => (
+  <svg {...common}>
+    <path d="M12 20h9" />
+    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+  </svg>
+)

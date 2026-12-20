@@ -1,5 +1,6 @@
 import { getStroke, type StrokeOptions } from 'perfect-freehand'
-import type { Stroke, StrokePoint, StrokeTool } from '../model/types'
+import type { Shape, Stroke, StrokePoint, StrokeTool } from '../model/types'
+import { shapePath } from './shapeGeometry'
 
 /**
  * Darstellung der Striche. Gespeichert werden immer die Rohpunkte; alles hier ist reine Darstellung.
@@ -280,4 +281,30 @@ export function drawLiveStroke(
   points: StrokePoint[],
 ) {
   paint(ctx, render(stroke.tool, stroke.width, points, false), stroke.color, stroke.opacity)
+}
+
+// ---------- Formen ----------
+
+const shapeCache = new WeakMap<Shape, Path2D>()
+
+/** Form zeichnen – im Stil des Werkzeugs, mit dem sie entstanden ist. */
+export function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, cache = true) {
+  let path = cache ? shapeCache.get(shape) : undefined
+  if (!path) {
+    path = shapePath(shape)
+    if (cache) shapeCache.set(shape, path)
+  }
+  ctx.save()
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  ctx.lineWidth = shape.width
+  if (shape.tool === 'pencil') {
+    ctx.globalCompositeOperation = 'darken'
+    ctx.strokeStyle = grainPattern(ctx, shape.color, Math.round(ALPHA_STEPS * 0.75))
+  } else {
+    ctx.globalAlpha = shape.opacity
+    ctx.strokeStyle = shape.color
+  }
+  ctx.stroke(path)
+  ctx.restore()
 }

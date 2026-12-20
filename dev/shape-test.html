@@ -1,0 +1,38 @@
+<!doctype html>
+<html><body style="margin:0;font:12px sans-serif">
+<canvas id="c" width="1800" height="1000" style="width:900px;height:500px"></canvas>
+<pre id="out"></pre>
+<script type="module">
+import { recognizeShape } from '/src/canvas/shapeRecognize.ts'
+import { shapePath } from '/src/canvas/shapeGeometry.ts'
+// Handgezeichnete Formen nachstellen: Zittern, ungenauer Schluss, Überschwinger
+let seed = 11
+const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) - 0.5
+const jitter = (pts, j) => { let wx = 0, wy = 0; return pts.map(p => { wx = wx * 0.8 + rnd() * j; wy = wy * 0.8 + rnd() * j; return { x: p.x + wx, y: p.y + wy } }) }
+const seg = (a, b, n = 30) => Array.from({ length: n }, (_, i) => ({ x: a.x + (b.x - a.x) * i / n, y: a.y + (b.y - a.y) * i / n }))
+const poly = (ps, close = 1.0) => { const out = []; for (let i = 0; i < ps.length; i++) out.push(...seg(ps[i], ps[(i + 1) % ps.length])); const n = Math.floor(out.length * close); return out.slice(0, n) }
+const ellipse = (cx, cy, rx, ry, rot, turns = 1.05, start = 0.3) => Array.from({ length: 120 }, (_, i) => { const t = start + i / 119 * Math.PI * 2 * turns; const ex = rx * Math.cos(t), ey = ry * Math.sin(t); return { x: cx + ex * Math.cos(rot) - ey * Math.sin(rot), y: cy + ex * Math.sin(rot) + ey * Math.cos(rot) } })
+const arrow = (a, b) => { const head = [{ x: b.x - 25, y: b.y - 22 }, b, { x: b.x - 28, y: b.y + 20 }]; return [...seg(a, b, 40), ...seg(b, head[0], 10), ...seg(head[0], b, 10), ...seg(b, head[2], 10)] }
+const cases = [
+  ['Linie', jitter(seg({ x: 40, y: 60 }, { x: 260, y: 75 }, 50), 2)],
+  ['Pfeil', jitter(arrow({ x: 300, y: 80 }, { x: 520, y: 40 }), 1.5)],
+  ['Rechteck', jitter(poly([{ x: 40, y: 140 }, { x: 260, y: 145 }, { x: 255, y: 260 }, { x: 45, y: 255 }], 1.03), 2.5)],
+  ['Rechteck schräg', jitter(poly([{ x: 330, y: 150 }, { x: 500, y: 200 }, { x: 470, y: 300 }, { x: 300, y: 250 }], 0.97), 2)],
+  ['Kreis', jitter(ellipse(660, 200, 70, 66, 0), 2)],
+  ['Ellipse', jitter(ellipse(820, 200, 90, 45, 0.4), 2)],
+  ['Dreieck', jitter(poly([{ x: 100, y: 420 }, { x: 200, y: 300 }, { x: 290, y: 430 }], 1.02), 2)],
+  ['Gekritzel (nichts)', jitter(Array.from({ length: 80 }, (_, i) => ({ x: 400 + i * 3, y: 380 + Math.sin(i / 3) * 30 })), 2)],
+  ['Haken (nichts)', jitter([...seg({ x: 650, y: 330 }, { x: 700, y: 430 }), ...seg({ x: 700, y: 430 }, { x: 800, y: 340 })], 1.5)],
+]
+const ctx = document.getElementById('c').getContext('2d'); ctx.scale(2, 2); ctx.lineWidth = 2; ctx.lineCap = 'round'
+const lines = []
+for (const [name, pts] of cases) {
+  ctx.strokeStyle = '#bbb'; ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.stroke()
+  const g = recognizeShape(pts)
+  lines.push(`${name}: ${g ? g.kind : '—'}`)
+  if (g) { ctx.strokeStyle = '#2f5bea'; ctx.lineWidth = 3; ctx.stroke(shapePath({ geometry: g, width: 3 })); ctx.lineWidth = 2 }
+}
+document.getElementById('out').textContent = lines.join('\n')
+window.result = lines
+</script>
+</body></html>

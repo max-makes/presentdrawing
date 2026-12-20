@@ -1,6 +1,6 @@
 # Datenmodell
 
-Stand: Meilenstein 4. Dieses Dokument wird in die native App (Phase 2) übernommen und mit jedem Meilenstein aktualisiert.
+Stand: Meilenstein 5. Dieses Dokument wird in die native App (Phase 2) übernommen und mit jedem Meilenstein aktualisiert.
 Quelle im Code: [`src/model/types.ts`](../src/model/types.ts).
 
 ## Koordinatensystem
@@ -37,11 +37,15 @@ Format immer 16:9 (1920 × 1080 Einheiten). Neue Slides haben zwei Ebenen: „Hi
 | `id` | string (UUID) | |
 | `name` | string | z. B. „Hintergrund“, „Zeichnung“ |
 | `visible` | boolean | ausgeblendete Ebenen werden nicht gezeichnet, präsentiert oder exportiert |
-| `locked` | boolean | gesperrte Ebenen lassen sich nicht verändern (ab M5) |
+| `locked` | boolean | gesperrte Ebenen lassen sich nicht verändern und nicht mit dem Lasso auswählen |
 | `elements` | `SlideElement[]` | Elemente; **erstes Element liegt unten** |
 
-`SlideElement` ist derzeit nur `Stroke`; Form, Textbox und Bild folgen in M5/M6 (Unterscheidung über das Feld `type`).
-Gezeichnet wird bis M5 auf der obersten sichtbaren, nicht gesperrten Ebene („Zeichnung“).
+`SlideElement` ist `Stroke` oder `Shape`; Textbox und Bild folgen in M6 (Unterscheidung über das Feld `type`).
+
+- Höchstens **10 Ebenen** pro Slide, mindestens eine.
+- Gezeichnet, radiert und mit dem Lasso ausgewählt wird nur auf der **aktiven Ebene**. Sie wird im Ebenen-Panel gewählt (pro Slide, nur für die laufende Sitzung, nicht gespeichert). Ohne Wahl gilt die oberste sichtbare, nicht gesperrte Ebene.
+- Ist die aktive Ebene gesperrt oder ausgeblendet, wird nichts verändert; die App zeigt einen Hinweis.
+- Ebenen-Panel: hinzufügen (über der aktiven, Name „Ebene n“), umbenennen, nach oben/unten, ein-/ausblenden, sperren, löschen (mit Rückfrage, wenn sie Elemente enthält). Alle Änderungen sind Rückgängig-Schritte.
 
 ## Strich (`Stroke`)
 
@@ -112,9 +116,62 @@ Gemeinsam: `size = width`, `simulatePressure = false` (echter Pencil-Druck).
 Standardfarben: `#1d1d1f #8e8e93 #ffffff #e5484d #f76b15 #ffc53d #30a46c #2f5bea #8e4ec6 #a1662f`.
 Werkzeugeinstellungen und „Meine Farben“ (bis zu 12 eigene Farben, erst nach „Übernehmen“ gespeichert, im Bearbeiten-Modus löschbar) werden lokal gespeichert (`localStorage`, Schlüssel `presentdrawing.tools.v1`), ebenso die Position der Werkzeugleiste.
 
+## Form (`Shape`)
+
+| Feld | Typ | Bedeutung |
+| --- | --- | --- |
+| `id` | string (UUID) | |
+| `type` | `"shape"` | |
+| `tool` | `"pen"` \| `"marker"` \| `"pencil"` | Werkzeug, mit dem die Form gezeichnet wurde; bestimmt die Darstellung (Formen-Werkzeug → `pen`) |
+| `color` | string | Farbe `#rrggbb` |
+| `width` | number | gleichmäßige Linienbreite in Slide-Einheiten (Stift: 0,8 × Werkzeugbreite, sonst Werkzeugbreite) |
+| `opacity` | number | Marker 0,4, sonst 1 |
+| `geometry` | `ShapeGeometry` | siehe unten |
+
+`ShapeGeometry` (alle Werte in Slide-Einheiten, Winkel in Radiant):
+
+| `kind` | Felder | Bedeutung |
+| --- | --- | --- |
+| `line` | `a`, `b` (`{x, y}`) | Anfangs- und Endpunkt |
+| `arrow` | `a`, `b` | Pfeilspitze bei `b`; Größe der Spitze: `min(0,45 · Länge, max(24, 4 · width))`, Öffnungswinkel ±25,7° |
+| `rect` | `points` (4 Ecken) | Ecken in Umlaufreihenfolge; das Rechteck darf gedreht sein |
+| `triangle` | `points` (3 Ecken) | |
+| `ellipse` | `cx, cy, rx, ry, rotation` | Mittelpunkt, Halbachsen, Drehung; Kreis: `rx = ry` |
+
+Darstellung: Linie mit runden Enden und Ecken; Bleistift-Formen mit Körnung wie der Bleistift (feste Stufe 0,75).
+
+## Formen-Erkennung
+
+Ohne KI, im Gerät (`src/canvas/shapeRecognize.ts`). Ausgelöst durch
+- **Halten:** mit Stift, Marker oder Bleistift zeichnen und am Ende **0,5 s** stillhalten (Bewegung ≤ 6 Bildschirmpunkte). Die Form ersetzt sofort den Strich in der Vorschau; weitere Bewegungen zählen nicht mehr.
+- **Formen-Werkzeug:** jeder Strich wird nach dem Absetzen umgewandelt.
+
+Nicht erkannt → der Strich bleibt unverändert. Eine erkannte Form wird gleich ausgewählt und lässt sich an Griffen anpassen.
+
+Ablauf (Strich auf 96 gleichmäßig verteilte Punkte umgerechnet, Mindestlänge 30 Einheiten):
+1. **Linie:** Sehne / Weglänge ≥ 0,92 und größte Abweichung ≤ max(6, 7 % der Länge). Winkel nahe 0°/90° (±4°) wird eingerastet.
+2. **Offener Strich → Pfeil:** gerader Schaft (≥ 45 % des Strichs, Sehne/Weg ≥ 0,94), danach eine Spitze, die 12–130 % der Schaftlänge lang ist, nahe am Schaftende bleibt und im Mittel zurückläuft.
+3. **Geschlossen** (Abstand Anfang–Ende < 30 % der Größe): Eckpunkte per Ramer-Douglas-Peucker (ε = 6 % der Diagonale), fast gerade Knicke (< 28°) entfallen.
+   - 3 Ecken und mittlere Abweichung < 5 % der Diagonale → **Dreieck**
+   - 4 Ecken und Abweichung < 5 % → **Rechteck**, ausgerichtet an der längsten Kante (nahe der Achsen ±8° eingerastet), Größe aus den 4–96-%-Quantilen
+   - sonst Ellipse anpassen (Hauptachsen aus der Kovarianz); mittlere relative Radiusabweichung < 14 % → **Ellipse**, Achsenverhältnis > 0,85 → **Kreis**
+4. Sonst: nicht erkannt.
+
+Testseite: `npm run dev`, dann `/dev/shape-test.html`.
+
+## Lasso und Auswahl
+
+- Freie Linie auf der aktiven Ebene; ausgewählt wird jedes Element, von dem mindestens **50 %** der Punkte (bei Formen: Umrisspunkte) innerhalb liegen. Kurzes Antippen wählt das oberste Element unter dem Stift.
+- Auswahlrahmen mit Griffen: Ecken **skalieren proportional** (gegenüberliegende Ecke bleibt fest), runder Griff oben **dreht** (Einrasten auf 45°-Schritte ±3°), Ziehen im Rahmen **verschiebt**.
+- Einzelne Form: statt der Eckgriffe die Formgriffe – Endpunkte (Linie, Pfeil), Ecken (Rechteck bleibt rechtwinklig, gegenüberliegende Ecke fest; Dreieck frei), Achsenenden (Ellipse, symmetrisch um die Mitte).
+- Menü: **Duplizieren** (Kopie um 30 Einheiten versetzt, wird ausgewählt), **Farbe** (Standard- und eigene Farben), **Löschen**.
+- Antippen außerhalb (Stift oder ein Finger) und Werkzeugwechsel heben die Auswahl auf.
+- Skalieren ändert bei Strichen Punkte und `width`; bei Formen Geometrie und `width`. Druck und Neigung bleiben.
+- Jede Veränderung ist **ein** Rückgängig-Schritt.
+
 ## Radierer
 
-Der Radierer erzeugt keine eigenen Elemente, sondern verändert die Strichliste. Eine Radierbewegung (Aufsetzen bis Absetzen) ist **ein** Rückgängig-Schritt.
+Der Radierer erzeugt keine eigenen Elemente, sondern verändert die Elementliste der aktiven Ebene. Eine Radierbewegung (Aufsetzen bis Absetzen) ist **ein** Rückgängig-Schritt. **Formen** werden in beiden Modi als Ganzes gelöscht.
 
 - **Ganzen Strich löschen:** Ein Strich wird entfernt, sobald die Radiererbewegung ihm näher als `radius + width/2` kommt (Strecke-zu-Strecke-Abstand, auch bei schnellen Bewegungen).
 - **Teile wegradieren:** Die Punkte des Strichs werden verdichtet (Abstand ≤ radius/3, Werte linear interpoliert). Punkte näher als `radius + 0,3 · width` entfallen; der Strich wird an diesen Stellen in neue Striche geteilt (neue `id`, gleiche Eigenschaften). Teile mit weniger als 2 Punkten entfallen.
@@ -126,7 +183,7 @@ Testseite mit nachgestellten Pencil-Daten: `npm run dev`, dann `/dev/stroke-test
 - Die Daten sind unveränderlich: Jede Änderung erzeugt eine neue Präsentation, unveränderte Slides, Ebenen und Elemente werden weiterverwendet (geteilte Verweise).
 - Ein Schritt speichert die Präsentation vorher und nachher sowie die jeweils angezeigte Slide.
 - Verlauf **pro Präsentation**, bis zu 100 Schritte (Anforderung: mindestens 50). Ein neuer Schritt leert den Wiederholen-Stapel. Beim Schließen der Präsentation wird der Verlauf verworfen.
-- Rückgängig-Schritte: neuer Strich, Radierbewegung, Slide hinzufügen/duplizieren/löschen/verschieben, Titel ändern.
+- Rückgängig-Schritte: neuer Strich oder neue Form, Radierbewegung, Auswahl verschieben/skalieren/drehen/duplizieren/umfärben/löschen, Formgriffe, Ebenen-Änderungen, Slide hinzufügen/duplizieren/löschen/verschieben, Titel ändern.
 - Bedienung: Knöpfe, Tipp mit zwei Fingern (rückgängig), Tipp mit drei Fingern (wiederholen), am Computer Strg+Z / Strg+Umschalt+Z / Strg+Y.
 - Der Verlauf wird nicht gespeichert.
 
@@ -143,7 +200,7 @@ IndexedDB, Datenbank `presentdrawing` (über [Dexie](https://dexie.org)), Versio
 - **Automatisch speichern** ca. 1 s nach der letzten Änderung. Es werden nur geänderte Slides geschrieben (Vergleich per Objektverweis), entfernte Slides gelöscht. Das Vorschaubild wird nur neu erzeugt, wenn sich die erste Slide ändert.
 - Beim Verlassen der App (Seite verborgen, `pagehide`) und beim Zurückgehen zur Bibliothek wird sofort gespeichert.
 - Beim ersten Start fordert die App `navigator.storage.persist()` an.
-- Lokal im Browser (`localStorage`), nicht im Backup: Werkzeugeinstellungen, „Meine Farben“, Position der Werkzeugleiste, Slide-Leiste ein/aus.
+- Lokal im Browser (`localStorage`), nicht im Backup: Werkzeugeinstellungen, „Meine Farben“, Position der Werkzeugleiste, Slide-Leiste und Ebenen-Panel ein/aus.
 
 ## Backup-Format
 

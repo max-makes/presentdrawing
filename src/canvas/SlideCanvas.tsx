@@ -1,9 +1,19 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
-import { SLIDE_HEIGHT, SLIDE_WIDTH, newId, type Slide, type SlideElement, type Stroke, type StrokePoint } from '../model/types'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  SLIDE_HEIGHT, SLIDE_WIDTH, newId,
+  type Pt, type Shape, type ShapeGeometry, type Slide, type SlideElement, type StrokePoint, type StrokeTool,
+} from '../model/types'
 import { drawElement, drawSlide } from '../render/slideRender'
 import type { ActiveTool } from '../editor/tools'
 import { MARKER_OPACITY } from '../editor/tools'
+import { DuplicateIcon, TrashIcon } from '../editor/icons'
 import { erasePartial, eraseWholeStrokes } from './erase'
+import {
+  dragShapeHandle, frameCorners, frameOf, frameToSlide, hitElement, lassoSelect, shapeHandles, slideToFrame,
+  transformFrame, type Frame,
+} from './selection'
+import { IDENTITY, similarity, transformElement, type Affine } from './shapeGeometry'
+import { recognizeShape } from './shapeRecognize'
 import { drawLiveStroke } from './strokeRender'
 
 /** Abbildung Slide-Einheiten → CSS-Pixel: screen = slide * scale + offset */
@@ -17,10 +27,15 @@ interface Props {
   slide: Slide
   /** Ebene, auf der gezeichnet und radiert wird */
   activeLayerId: string
+  /** Grund, warum auf der aktiven Ebene nicht gearbeitet werden kann (gesperrt, ausgeblendet) */
+  layerBlocked: string | null
   tool: ActiveTool
-  onStrokeEnd(stroke: Stroke): void
-  /** Neue Elementliste der aktiven Ebene nach dem Radieren (ein Rückgängig-Schritt) */
+  /** Farben für „Umfärben“ im Auswahlmenü */
+  colors: string[]
+  onElementAdd(element: SlideElement): void
+  /** Neue Elementliste der aktiven Ebene (Radieren, Auswahl verändern; ein Rückgängig-Schritt) */
   onLayerReplace(elements: SlideElement[]): void
+  onBlocked(message: string): void
   onUndo(): void
   onRedo(): void
   /** Wird erhöht, um die Slide neu einzupassen. */
@@ -55,9 +70,71 @@ const MAX_SCALE = 8
 const TAP_MAX_MS = 350
 const TAP_MAX_MOVE = 12
 const FIT_MARGIN = 24
+/** Halten zum Umwandeln in eine Form */
+const HOLD_MS = 500
+/** Bewegung in CSS-Pixeln, die noch als Stillhalten gilt */
+const HOLD_TOLERANCE = 6
+/** Griffe: sichtbarer Radius und Trefferradius in CSS-Pixeln (Berührungsziel ≥ 44 pt) */
+const HANDLE_R = 7
+const HANDLE_HIT = 22
+const ROTATE_OFFSET = 36
+const SELECT_COLOR = '#2f5bea'
 
 function opacityOf(tool: ActiveTool) {
   return tool.id === 'marker' ? MARKER_OPACITY : 1
+}
+
+/** Darstellungs-Werkzeug eines Strichs (das Formen-Werkzeug zeichnet wie der Stift) */
+function strokeToolOf(tool: ActiveTool): StrokeTool {
+  return tool.id === 'marker' || tool.id === 'pencil' ? tool.id : 'pen'
+}
+
+function makeShape(tool: ActiveTool, geometry: ShapeGeometry): Shape {
+  const st = strokeToolOf(tool)
+  return {
+    id: newId(),
+    type: 'shape',
+    tool: st,
+    color: tool.color,
+    // Der Stift wird bei mittlerem Druck schmaler als seine Nennbreite gezeichnet
+    width: st === 'pen' ? tool.width * 0.8 : tool.width,
+    opacity: opacityOf(tool),
+    geometry,
+  }
+}
+
+/** Aktuelle Auswahl auf der aktiven Ebene */
+interface Selection {
+  slideId: string
+  layerId: string
+  ids: Set<string>
+  frame: Frame
+  /** Elementliste, zu der der Rahmen gehört (sonst neu berechnen) */
+  elements: SlideElement[]
+}
+
+type Grab =
+  | { kind: 'move' }
+  | { kind: 'rotate' }
+  | { kind: 'scale'; corner: number }
+  | { kind: 'handle'; index: number }
+
+/** Laufende Veränderung der Auswahl */
+interface Manip {
+  grab: Grab
+  start: Pt
+  /** ausgewählte Elemente vor der Veränderung */
+  originals: SlideElement[]
+  frame0: Frame
+  matrix: Affine
+  /** bearbeitete Form beim Ziehen an einem Formgriff */
+  edited: Shape | null
+}
+
+interface MenuPos {
+  x: number
+  y: number
+  count: number
 }
 
 /** Was zuletzt auf die Basis-Ebene gezeichnet wurde – für schnelles Nachzeichnen. */
@@ -71,9 +148,12 @@ interface Rendered {
 export default function SlideCanvas({
   slide,
   activeLayerId,
+  layerBlocked,
   tool,
-  onStrokeEnd,
+  colors,
+  onElementAdd,
   onLayerReplace,
+  onBlocked,
   onUndo,
   onRedo,
   fitRequest,
@@ -81,6 +161,8 @@ export default function SlideCanvas({
   const containerRef = useRef<HTMLDivElement>(null)
   const baseRef = useRef<HTMLCanvasElement>(null)
   const liveRef = useRef<HTMLCanvasElement>(null)
+  const [menu, setMenu] = useState<MenuPos | null>(null)
+  const [colorsOpen, setColorsOpen] = useState(false)
 
   // Veränderlicher Zustand außerhalb von React, damit Zeichnen keine Re-Renders auslöst.
   const s = useRef({
@@ -89,8 +171,17 @@ export default function SlideCanvas({
     size: { w: 0, h: 0, dpr: 1 },
     slide,
     activeLayerId,
+    layerBlocked,
     tool,
-    callbacks: { onStrokeEnd, onLayerReplace, onUndo, onRedo },
+    callbacks: { onElementAdd, onLayerReplace, onBlocked, onUndo, onRedo },
+    menu: null as MenuPos | null,
+    sel: null as Selection | null,
+    manip: null as Manip | null,
+    /** Lasso-Linie wird gezogen */
+    lassoing: false,
+    /** Beim Halten erkannte Form, die den laufenden Strich ersetzt */
+    snapped: null as Shape | null,
+    hold: { x: 0, y: 0, timer: 0 },
     rendered: null as Rendered | null,
     /** Zwischenbild während Zoom/Verschieben: Basis-Ebene wird nur skaliert, nicht neu gezeichnet */
     snapshot: null as { canvas: HTMLCanvasElement; view: View } | null,
@@ -118,8 +209,9 @@ export default function SlideCanvas({
 
   s.slide = slide
   s.activeLayerId = activeLayerId
+  s.layerBlocked = layerBlocked
   s.tool = tool
-  s.callbacks = { onStrokeEnd, onLayerReplace, onUndo, onRedo }
+  s.callbacks = { onElementAdd, onLayerReplace, onBlocked, onUndo, onRedo }
 
   const activeElements = () => s.slide.layers.find((l) => l.id === s.activeLayerId)?.elements ?? []
 
@@ -254,20 +346,41 @@ export default function SlideCanvas({
     applyView(ctx)
 
     const t = s.strokeTool
+    const m = s.manip
     // Der Bleistift zeichnet mit „darken“ (siehe strokeRender). Auf der durchsichtigen Vorschau-Ebene
     // gibt es nichts zum Abdunkeln – daher mischt der Browser die Ebene selbst per „darken“ auf die Slide.
-    const blend = t.id === 'pencil' && s.points.length > 0 ? 'darken' : 'normal'
+    const pencilLive =
+      (t.id === 'pencil' && s.points.length > 0) ||
+      (m !== null && m.originals.some((e) => e.tool === 'pencil'))
+    const blend = pencilLive ? 'darken' : 'normal'
     if (canvas.style.mixBlendMode !== blend) canvas.style.mixBlendMode = blend
-    if (s.points.length > 0 && t.id !== 'eraser') {
-      ctx.save()
-      ctx.beginPath()
-      ctx.rect(0, 0, SLIDE_WIDTH, SLIDE_HEIGHT)
-      ctx.clip()
-      drawLiveStroke(ctx, { tool: t.id, color: t.color, width: t.width, opacity: opacityOf(t) }, s.points)
-      ctx.restore()
+
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(0, 0, SLIDE_WIDTH, SLIDE_HEIGHT)
+    ctx.clip()
+    if (s.snapped) {
+      drawElement(ctx, s.snapped)
+    } else if (s.points.length > 0 && t.id !== 'eraser' && t.id !== 'lasso') {
+      drawLiveStroke(ctx, { tool: strokeToolOf(t), color: t.color, width: t.width, opacity: opacityOf(t) }, s.points)
     }
+    // Ausgewählte Elemente während der Veränderung
+    if (m) {
+      if (m.edited) drawElement(ctx, m.edited)
+      else {
+        ctx.save()
+        ctx.transform(m.matrix.a, m.matrix.b, m.matrix.c, m.matrix.d, m.matrix.e, m.matrix.f)
+        for (const el of m.originals) drawElement(ctx, el)
+        ctx.restore()
+      }
+    }
+    ctx.restore()
+
+    if (s.lassoing && s.points.length > 1) drawLasso(ctx)
+    drawSelection(ctx)
+    updateMenu()
     // Kreis in Strichbreite: beim Radieren und wenn der Pencil schwebt
-    const ring = s.eraserPos ?? (s.points.length === 0 ? s.hover : null)
+    const ring = s.eraserPos ?? (s.points.length === 0 && s.tool.id !== 'lasso' ? s.hover : null)
     if (ring) {
       const w = s.penId !== -1 ? t.width : s.tool.width
       ctx.beginPath()
@@ -280,6 +393,180 @@ export default function SlideCanvas({
         ctx.fill()
       }
     }
+  }
+
+  const px = (n: number) => n / s.view.scale
+
+  const drawLasso = (ctx: CanvasRenderingContext2D) => {
+    ctx.save()
+    ctx.beginPath()
+    s.points.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)))
+    ctx.closePath()
+    ctx.fillStyle = 'rgba(47,91,234,0.06)'
+    ctx.fill()
+    ctx.setLineDash([px(6), px(5)])
+    ctx.lineWidth = px(1.5)
+    ctx.strokeStyle = SELECT_COLOR
+    ctx.stroke()
+    ctx.restore()
+  }
+
+  /** Einzelne ausgewählte Form (dann Formgriffe statt Skaliergriffe) */
+  const singleShape = (): Shape | null => {
+    if (!s.sel || s.sel.ids.size !== 1) return null
+    const el = selectedElements()[0]
+    return el?.type === 'shape' ? el : null
+  }
+
+  const selectedElements = () => {
+    const ids = s.sel?.ids
+    return ids ? activeElements().filter((e) => ids.has(e.id)) : []
+  }
+
+  /** Aktueller Rahmen (während einer Veränderung mitbewegt) */
+  const currentFrame = (): Frame | null => {
+    if (!s.sel) return null
+    const m = s.manip
+    if (!m) return s.sel.frame
+    if (m.edited) return frameOf([m.edited])
+    return transformFrame(m.frame0, m.matrix)
+  }
+
+  /** Griffe in Slide-Einheiten */
+  const grabPoints = (): { grab: Grab; p: Pt }[] => {
+    const f = currentFrame()
+    if (!f) return []
+    const out: { grab: Grab; p: Pt }[] = []
+    const shape = s.manip?.edited ?? singleShape()
+    if (shape) shapeHandles(shape).forEach((p, index) => out.push({ grab: { kind: 'handle', index }, p }))
+    else frameCorners(f).forEach((p, corner) => out.push({ grab: { kind: 'scale', corner }, p }))
+    out.push({ grab: { kind: 'rotate' }, p: frameToSlide(f, 0, -f.h / 2 - px(ROTATE_OFFSET)) })
+    return out
+  }
+
+  const drawSelection = (ctx: CanvasRenderingContext2D) => {
+    const f = currentFrame()
+    if (!f) return
+    const pad = px(6)
+    const padded = { ...f, w: f.w + pad * 2, h: f.h + pad * 2 }
+    const corners = frameCorners(padded)
+    ctx.save()
+    ctx.lineWidth = px(1.5)
+    ctx.strokeStyle = SELECT_COLOR
+    ctx.setLineDash([px(6), px(4)])
+    ctx.beginPath()
+    corners.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)))
+    ctx.closePath()
+    ctx.stroke()
+    ctx.setLineDash([])
+    // Linie zum Drehgriff
+    const top = frameToSlide(f, 0, -f.h / 2 - pad)
+    const rot = frameToSlide(f, 0, -f.h / 2 - px(ROTATE_OFFSET))
+    ctx.beginPath()
+    ctx.moveTo(top.x, top.y)
+    ctx.lineTo(rot.x, rot.y)
+    ctx.stroke()
+    for (const { grab, p } of grabPoints()) {
+      ctx.beginPath()
+      ctx.arc(p.x, p.y, px(HANDLE_R), 0, Math.PI * 2)
+      ctx.fillStyle = grab.kind === 'rotate' ? SELECT_COLOR : '#ffffff'
+      ctx.fill()
+      ctx.stroke()
+    }
+    ctx.restore()
+  }
+
+  /** Auswahlmenü über dem Rahmen platzieren (nur wenn nichts verändert wird) */
+  const updateMenu = () => {
+    let next: MenuPos | null = null
+    const f = s.sel && !s.manip && s.penId === -1 ? s.sel.frame : null
+    if (f) {
+      const pts = frameCorners(f)
+      const xs = pts.map((p) => p.x * s.view.scale + s.view.x)
+      const ys = pts.map((p) => p.y * s.view.scale + s.view.y)
+      const cx = (Math.min(...xs) + Math.max(...xs)) / 2
+      let y = Math.min(...ys) - ROTATE_OFFSET - 64
+      if (y < 8) y = Math.max(...ys) + 16
+      next = {
+        x: Math.round(Math.max(120, Math.min(s.size.w - 120, cx))),
+        y: Math.round(Math.max(8, Math.min(s.size.h - 60, y))),
+        count: s.sel!.ids.size,
+      }
+    }
+    const cur = s.menu
+    if (next?.x === cur?.x && next?.y === cur?.y && next?.count === cur?.count) return
+    s.menu = next
+    setMenu(next)
+  }
+
+  const setSelection = (ids: string[]) => {
+    if (ids.length === 0) {
+      clearSelection()
+      return
+    }
+    const elements = activeElements()
+    const set = new Set(ids)
+    s.sel = {
+      slideId: s.slide.id,
+      layerId: s.activeLayerId,
+      ids: set,
+      frame: frameOf(elements.filter((e) => set.has(e.id))),
+      elements,
+    }
+    setColorsOpen(false)
+    invalidate(false, true)
+  }
+
+  const clearSelection = () => {
+    if (!s.sel) return
+    s.sel = null
+    s.manip = null
+    invalidate(false, true)
+  }
+
+  /** Auswahl verändern und als einen Rückgängig-Schritt übernehmen */
+  const replaceSelected = (fn: (el: SlideElement) => SlideElement | null, frame?: Frame) => {
+    const sel = s.sel
+    if (!sel) return
+    const next: SlideElement[] = []
+    for (const el of activeElements()) {
+      if (!sel.ids.has(el.id)) next.push(el)
+      else {
+        const r = fn(el)
+        if (r) next.push(r)
+      }
+    }
+    if (frame) {
+      sel.frame = frame
+      sel.elements = next
+    }
+    s.callbacks.onLayerReplace(next)
+  }
+
+  const deleteSelection = () => {
+    replaceSelected(() => null)
+    clearSelection()
+  }
+
+  const duplicateSelection = () => {
+    const sel = s.sel
+    if (!sel) return
+    const offset = similarity(0, 0, 1, 0, 30, 30)
+    const copies = selectedElements().map((el) => ({ ...transformElement(el, offset), id: newId() }))
+    const next = [...activeElements(), ...copies]
+    s.sel = {
+      ...sel,
+      ids: new Set(copies.map((c) => c.id)),
+      frame: transformFrame(sel.frame, offset),
+      elements: next,
+    }
+    s.callbacks.onLayerReplace(next)
+    invalidate(false, true)
+  }
+
+  const recolorSelection = (color: string) => {
+    replaceSelected((el) => ({ ...el, color }), s.sel?.frame)
+    setColorsOpen(false)
   }
 
   const invalidate = (base = true, live = true) => {
@@ -303,7 +590,29 @@ export default function SlideCanvas({
   // Neu zeichnen, wenn sich die Slide ändert (neuer Strich, Rückgängig, Slide-Wechsel)
   useLayoutEffect(() => {
     invalidate(true, false)
-  }, [slide])
+    // Auswahl an die neue Slide anpassen
+    const sel = s.sel
+    if (!sel) return
+    if (sel.slideId !== slide.id || sel.layerId !== activeLayerId || layerBlocked) {
+      clearSelection()
+      return
+    }
+    const elements = activeElements()
+    if (elements === sel.elements) return
+    const present = elements.filter((e) => sel.ids.has(e.id))
+    if (present.length === 0) clearSelection()
+    else {
+      sel.ids = new Set(present.map((e) => e.id))
+      sel.frame = frameOf(present)
+      sel.elements = elements
+      invalidate(false, true)
+    }
+  }, [slide, activeLayerId, layerBlocked])
+
+  // Werkzeugwechsel hebt die Auswahl auf
+  useEffect(() => {
+    if (tool.id !== 'lasso') clearSelection()
+  }, [tool.id])
 
   useEffect(() => {
     if (fitRequest > 0) fit()
@@ -414,17 +723,144 @@ export default function SlideCanvas({
       invalidate()
     }
 
+    /** Griff oder Rahmeninneres unter dem Punkt */
+    const grabAt = (p: Pt): Grab | null => {
+      if (!s.sel) return null
+      const hit = HANDLE_HIT / s.view.scale
+      let best: Grab | null = null
+      let bestD = hit
+      for (const g of grabPoints()) {
+        const d = Math.hypot(g.p.x - p.x, g.p.y - p.y)
+        if (d <= bestD) {
+          bestD = d
+          best = g.grab
+        }
+      }
+      if (best) return best
+      if (s.tool.id !== 'lasso') return null
+      const f = s.sel.frame
+      const local = slideToFrame(f, p)
+      const pad = hit / 2
+      if (Math.abs(local.x) <= f.w / 2 + pad && Math.abs(local.y) <= f.h / 2 + pad) return { kind: 'move' }
+      return null
+    }
+
+    const startManip = (grab: Grab, p: Pt) => {
+      const sel = s.sel!
+      const originals = selectedElements()
+      s.manip = { grab, start: p, originals, frame0: sel.frame, matrix: IDENTITY, edited: null }
+      // Basis ohne die ausgewählten Elemente zeichnen; diese folgen auf der Vorschau-Ebene
+      s.working = activeElements().filter((e) => !sel.ids.has(e.id))
+      invalidate(true, true)
+    }
+
+    const updateManip = (p: Pt) => {
+      const m = s.manip!
+      const f = m.frame0
+      switch (m.grab.kind) {
+        case 'move':
+          m.matrix = similarity(0, 0, 1, 0, p.x - m.start.x, p.y - m.start.y)
+          break
+        case 'rotate': {
+          const a0 = Math.atan2(m.start.y - f.cy, m.start.x - f.cx)
+          let da = Math.atan2(p.y - f.cy, p.x - f.cx) - a0
+          // Auf 45°-Schritte einrasten (bezogen auf die Gesamtdrehung)
+          const total = f.angle + da
+          const snapped = Math.round(total / (Math.PI / 4)) * (Math.PI / 4)
+          if (Math.abs(total - snapped) < (3 * Math.PI) / 180) da = snapped - f.angle
+          m.matrix = similarity(f.cx, f.cy, 1, da, 0, 0)
+          break
+        }
+        case 'scale': {
+          const corners = frameCorners(f)
+          const o = corners[(m.grab.corner + 2) % 4]
+          const c0 = corners[m.grab.corner]
+          const dx = c0.x - o.x
+          const dy = c0.y - o.y
+          const k = Math.max(0.05, ((p.x - o.x) * dx + (p.y - o.y) * dy) / (dx * dx + dy * dy || 1))
+          m.matrix = similarity(o.x, o.y, k, 0, 0, 0)
+          break
+        }
+        case 'handle': {
+          const shape = m.originals[0]
+          if (shape?.type === 'shape') m.edited = dragShapeHandle(shape, m.grab.index, p)
+          break
+        }
+      }
+      invalidate(false, true)
+    }
+
+    const finishManip = (cancelled: boolean) => {
+      const m = s.manip!
+      s.manip = null
+      s.working = null
+      invalidate(true, true)
+      if (cancelled) return
+      if (m.edited) {
+        const edited = m.edited
+        replaceSelected((el) => (el.id === edited.id ? edited : el), frameOf([edited]))
+        return
+      }
+      const mx = m.matrix
+      if (mx.a === 1 && mx.b === 0 && mx.c === 0 && mx.d === 1 && mx.e === 0 && mx.f === 0) return
+      const frame = singleShape() ? frameOf(m.originals.map((el) => transformElement(el, mx))) : transformFrame(m.frame0, mx)
+      replaceSelected((el) => transformElement(el, mx), frame)
+    }
+
+    /** Lasso fertig: einschließen oder (bei kurzem Antippen) das Element unter dem Stift wählen */
+    const finishLasso = (points: Pt[]) => {
+      s.lassoing = false
+      let length = 0
+      for (let i = 1; i < points.length; i++) length += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
+      if (length * s.view.scale < 10) {
+        const hit = hitElement(activeElements(), points[0], 10 / s.view.scale)
+        setSelection(hit ? [hit.id] : [])
+      } else {
+        setSelection(lassoSelect(activeElements(), points))
+      }
+      invalidate(false, true)
+    }
+
+    const resetHold = (p: Pt) => {
+      clearTimeout(s.hold.timer)
+      s.hold.x = p.x
+      s.hold.y = p.y
+      const t = s.strokeTool.id
+      if (t !== 'pen' && t !== 'marker' && t !== 'pencil') return
+      s.hold.timer = window.setTimeout(() => {
+        if (s.penId === -1 || s.snapped || s.points.length < 4) return
+        const g = recognizeShape(s.points)
+        if (g) {
+          s.snapped = makeShape(s.strokeTool, g)
+          invalidate(false, true)
+        }
+      }, HOLD_MS)
+    }
+
     const onPointerDown = (e: PointerEvent) => {
       if (isDrawingPointer(e)) {
         if (e.pointerType === 'mouse' && e.button !== 0) return
         if (s.penId !== -1) return
         e.preventDefault()
+        if (s.layerBlocked) {
+          s.callbacks.onBlocked(s.layerBlocked)
+          return
+        }
         capture(e)
         s.penId = e.pointerId
         s.penStart = e.timeStamp
         s.strokeTool = s.tool
         s.points = [makePoint(e)]
         s.hover = null
+        s.snapped = null
+        const grab = grabAt(s.points[0])
+        if (grab) {
+          startManip(grab, s.points[0])
+        } else {
+          clearSelection()
+          if (s.tool.id === 'lasso') s.lassoing = true
+          else resetHold(s.points[0])
+        }
         if (s.tool.id === 'eraser') {
           s.working = activeElements()
           eraseStep(s.points[0], s.points[0])
@@ -452,12 +888,20 @@ export default function SlideCanvas({
 
     const onPointerMove = (e: PointerEvent) => {
       if (e.pointerId === s.penId) {
+        if (s.manip) {
+          updateManip(toSlide(e.clientX, e.clientY))
+          return
+        }
+        // Nach dem Umwandeln in eine Form zählen weitere Bewegungen nicht mehr
+        if (s.snapped) return
         const events = e.getCoalescedEvents?.() ?? []
         for (const ce of events.length ? events : [e]) {
           const pt = makePoint(ce)
           if (s.strokeTool.id === 'eraser') eraseStep(s.points[s.points.length - 1], pt)
           s.points.push(pt)
         }
+        const last = s.points[s.points.length - 1]
+        if (!s.lassoing && Math.hypot(last.x - s.hold.x, last.y - s.hold.y) * s.view.scale > HOLD_TOLERANCE) resetHold(last)
         invalidate(false, true)
         return
       }
@@ -494,8 +938,21 @@ export default function SlideCanvas({
       // Den pointerup-Punkt nicht übernehmen: Er meldet Druck 0 und liegt auf dem letzten Punkt.
       const points = s.points
       const t = s.strokeTool
+      const snapped = s.snapped
       s.penId = -1
       s.points = []
+      s.snapped = null
+      clearTimeout(s.hold.timer)
+      if (s.manip) {
+        finishManip(cancelled)
+        return
+      }
+      if (s.lassoing) {
+        if (!cancelled) finishLasso(points)
+        s.lassoing = false
+        invalidate(false, true)
+        return
+      }
       if (t.id === 'eraser') {
         const working = s.working
         s.working = null
@@ -505,15 +962,34 @@ export default function SlideCanvas({
         return
       }
       if (!cancelled && points.length > 0) {
-        s.callbacks.onStrokeEnd({
-          id: newId(),
-          type: 'stroke',
-          tool: t.id,
-          color: t.color,
-          width: t.width,
-          opacity: opacityOf(t),
-          points,
-        })
+        // Formen-Werkzeug: jeder Strich wird umgewandelt; beim Halten ist die Form schon erkannt
+        let shape = snapped
+        if (!shape && t.id === 'shape') {
+          const g = recognizeShape(points)
+          if (g) shape = makeShape(t, g)
+        }
+        if (shape) {
+          s.callbacks.onElementAdd(shape)
+          // Neue Form gleich zum Anpassen an den Griffen auswählen
+          const sh = shape
+          s.sel = {
+            slideId: s.slide.id,
+            layerId: s.activeLayerId,
+            ids: new Set([sh.id]),
+            frame: frameOf([sh]),
+            elements: [],
+          }
+        } else {
+          s.callbacks.onElementAdd({
+            id: newId(),
+            type: 'stroke',
+            tool: strokeToolOf(t),
+            color: t.color,
+            width: t.width,
+            opacity: opacityOf(t),
+            points,
+          })
+        }
       }
       invalidate(false, true)
     }
@@ -533,7 +1009,8 @@ export default function SlideCanvas({
         s.pinch = null
         endGesture()
         if (!cancelled && tap && !tap.moved && e.timeStamp - tap.startTime < TAP_MAX_MS) {
-          if (tap.maxFingers === 2) s.callbacks.onUndo()
+          if (tap.maxFingers === 1) clearSelection()
+          else if (tap.maxFingers === 2) s.callbacks.onUndo()
           else if (tap.maxFingers === 3) s.callbacks.onRedo()
         }
         return
@@ -603,9 +1080,42 @@ export default function SlideCanvas({
   }, [])
 
   return (
-    <div ref={containerRef} className="slide-canvas">
-      <canvas ref={baseRef} />
-      <canvas ref={liveRef} />
-    </div>
+    <>
+      <div ref={containerRef} className={`slide-canvas ${tool.id === 'lasso' ? 'lasso' : ''}`}>
+        <canvas ref={baseRef} />
+        <canvas ref={liveRef} />
+      </div>
+      {menu && (
+        <div className="selection-menu" style={{ left: menu.x, top: menu.y }}>
+          <div className="selection-menu-row">
+            <button className="menu-btn" onClick={duplicateSelection} aria-label="Auswahl duplizieren">
+              <DuplicateIcon />
+              <span>Duplizieren</span>
+            </button>
+            <button
+              className={`menu-btn ${colorsOpen ? 'toggled' : ''}`}
+              onClick={() => setColorsOpen((o) => !o)}
+              aria-label="Auswahl umfärben"
+            >
+              <span className="menu-color-dot" />
+              <span>Farbe</span>
+            </button>
+            <button className="menu-btn danger" onClick={deleteSelection} aria-label="Auswahl löschen">
+              <TrashIcon />
+              <span>Löschen</span>
+            </button>
+          </div>
+          {colorsOpen && (
+            <div className="selection-colors">
+              {colors.map((c) => (
+                <button key={c} className="swatch" onClick={() => recolorSelection(c)} aria-label={`Farbe ${c}`}>
+                  <span style={{ background: c }} />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </>
   )
 }

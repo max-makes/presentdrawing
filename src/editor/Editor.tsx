@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import SlideCanvas from '../canvas/SlideCanvas'
 import { defaultActiveLayer } from '../model/factory'
 import { PresentationStore } from '../model/presentationStore'
@@ -6,12 +6,14 @@ import type { Presentation } from '../model/types'
 import { AutoSaver, type SaveStatus } from '../storage/autosave'
 import { loadPresentation } from '../storage/db'
 import { alertDialog } from '../ui/dialog'
-import { BackIcon, FitIcon, RedoIcon, SidebarIcon, UndoIcon } from './icons'
+import { BackIcon, FitIcon, LayersIcon, RedoIcon, SidebarIcon, UndoIcon } from './icons'
+import LayerPanel from './LayerPanel'
 import SlideSidebar from './SlideSidebar'
 import Toolbar from './Toolbar'
-import { activeTool, useTools } from './tools'
+import { STANDARD_COLORS, activeTool, useTools } from './tools'
 
 const SIDEBAR_KEY = 'presentdrawing.sidebarOpen.v1'
+const LAYERS_KEY = 'presentdrawing.layersOpen.v1'
 
 /** Lädt eine Präsentation und öffnet den Editor. */
 export default function EditorScreen({ id, onBack }: { id: string; onBack(): void }) {
@@ -50,9 +52,25 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
   const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== 'false')
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved')
   const [titleDraft, setTitleDraft] = useState<string | null>(null)
+  const [layersOpen, setLayersOpen] = useState(() => localStorage.getItem(LAYERS_KEY) === 'true')
+  /** Gewählte Ebene je Slide (nur für diese Sitzung) */
+  const [activeLayers, setActiveLayers] = useState<Record<string, string>>({})
+  const [hint, setHint] = useState<string | null>(null)
+  const hintTimer = useRef(0)
 
   const slide = doc.slides.find((s) => s.id === currentSlideId) ?? doc.slides[0]
-  const layer = defaultActiveLayer(slide)
+  const layer = slide.layers.find((l) => l.id === activeLayers[slide.id]) ?? defaultActiveLayer(slide)
+  const layerBlocked = layer.locked
+    ? `Die Ebene „${layer.name}“ ist gesperrt.`
+    : !layer.visible
+      ? `Die Ebene „${layer.name}“ ist ausgeblendet.`
+      : null
+
+  const showHint = (text: string) => {
+    setHint(text)
+    clearTimeout(hintTimer.current)
+    hintTimer.current = window.setTimeout(() => setHint(null), 2200)
+  }
 
   // Automatisch speichern
   useEffect(() => {
@@ -64,6 +82,9 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
   useEffect(() => {
     localStorage.setItem(SIDEBAR_KEY, String(sidebarOpen))
   }, [sidebarOpen])
+  useEffect(() => {
+    localStorage.setItem(LAYERS_KEY, String(layersOpen))
+  }, [layersOpen])
 
   // Tastatur am Computer: Strg+Z / Strg+Umschalt+Z / Strg+Y
   useEffect(() => {
@@ -127,6 +148,15 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
           <button className="icon-btn" onClick={() => setFitRequest((n) => n + 1)} aria-label="Slide einpassen" title="Slide einpassen">
             <FitIcon />
           </button>
+          <button
+            className={`icon-btn ${layersOpen ? 'toggled' : ''}`}
+            onClick={() => setLayersOpen((o) => !o)}
+            aria-label="Ebenen ein-/ausblenden"
+            aria-pressed={layersOpen}
+            title="Ebenen"
+          >
+            <LayersIcon />
+          </button>
         </div>
         <span className="slide-counter">
           {slideIndex + 1} / {doc.slides.length}
@@ -139,15 +169,31 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
           <SlideCanvas
             slide={slide}
             activeLayerId={layer.id}
+            layerBlocked={layerBlocked}
             tool={activeTool(tools)}
+            colors={[...STANDARD_COLORS, ...tools.recentColors]}
             fitRequest={fitRequest}
-            onStrokeEnd={(stroke) => store.addElement(slide.id, layer.id, stroke)}
+            onElementAdd={(element) => store.addElement(slide.id, layer.id, element)}
             onLayerReplace={(elements) => store.setLayerElements(slide.id, layer.id, elements)}
+            onBlocked={showHint}
             onUndo={() => store.undo()}
             onRedo={() => store.redo()}
           />
           <Toolbar state={tools} actions={toolActions} />
+          {hint && (
+            <div className="canvas-hint" role="status">
+              {hint}
+            </div>
+          )}
         </div>
+        {layersOpen && (
+          <LayerPanel
+            slide={slide}
+            activeLayerId={layer.id}
+            onActivate={(id) => setActiveLayers((m) => ({ ...m, [slide.id]: id }))}
+            store={store}
+          />
+        )}
       </div>
     </div>
   )

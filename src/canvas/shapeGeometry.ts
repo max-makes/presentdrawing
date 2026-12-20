@@ -1,0 +1,180 @@
+import type { Pt, Shape, ShapeGeometry, SlideElement } from '../model/types'
+
+/** Größe der Pfeilspitze abhängig von Linienbreite und Länge */
+export function arrowHead(a: Pt, b: Pt, width: number): [Pt, Pt] {
+  const len = Math.hypot(b.x - a.x, b.y - a.y) || 1
+  const size = Math.min(len * 0.45, Math.max(24, width * 4))
+  const ux = (b.x - a.x) / len
+  const uy = (b.y - a.y) / len
+  const spread = Math.PI / 7
+  const rot = (ang: number): Pt => ({
+    x: b.x - size * (ux * Math.cos(ang) - uy * Math.sin(ang)),
+    y: b.y - size * (ux * Math.sin(ang) + uy * Math.cos(ang)),
+  })
+  return [rot(spread), rot(-spread)]
+}
+
+export function shapePath(shape: Shape): Path2D {
+  const g = shape.geometry
+  const path = new Path2D()
+  switch (g.kind) {
+    case 'line':
+    case 'arrow': {
+      path.moveTo(g.a.x, g.a.y)
+      path.lineTo(g.b.x, g.b.y)
+      if (g.kind === 'arrow') {
+        const [l, r] = arrowHead(g.a, g.b, shape.width)
+        path.moveTo(l.x, l.y)
+        path.lineTo(g.b.x, g.b.y)
+        path.lineTo(r.x, r.y)
+      }
+      break
+    }
+    case 'rect':
+    case 'triangle':
+      g.points.forEach((p, i) => (i ? path.lineTo(p.x, p.y) : path.moveTo(p.x, p.y)))
+      path.closePath()
+      break
+    case 'ellipse':
+      path.ellipse(g.cx, g.cy, Math.max(0.5, g.rx), Math.max(0.5, g.ry), g.rotation, 0, Math.PI * 2)
+      break
+  }
+  return path
+}
+
+/** Punkte entlang des Umrisses (für Radierer, Lasso, Auswahl). */
+export function shapeOutline(g: ShapeGeometry, width = 0): Pt[] {
+  const sampleSeg = (a: Pt, b: Pt, out: Pt[]) => {
+    const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 12))
+    for (let i = 0; i < n; i++) out.push({ x: a.x + ((b.x - a.x) * i) / n, y: a.y + ((b.y - a.y) * i) / n })
+  }
+  const out: Pt[] = []
+  switch (g.kind) {
+    case 'line':
+    case 'arrow':
+      sampleSeg(g.a, g.b, out)
+      out.push(g.b)
+      if (g.kind === 'arrow') {
+        const [l, r] = arrowHead(g.a, g.b, width)
+        sampleSeg(l, g.b, out)
+        sampleSeg(g.b, r, out)
+        out.push(r)
+      }
+      break
+    case 'rect':
+    case 'triangle':
+      g.points.forEach((p, i) => sampleSeg(p, g.points[(i + 1) % g.points.length], out))
+      out.push(g.points[0])
+      break
+    case 'ellipse': {
+      const n = 64
+      const c = Math.cos(g.rotation)
+      const s = Math.sin(g.rotation)
+      for (let i = 0; i <= n; i++) {
+        const t = (i / n) * Math.PI * 2
+        const ex = g.rx * Math.cos(t)
+        const ey = g.ry * Math.sin(t)
+        out.push({ x: g.cx + ex * c - ey * s, y: g.cy + ex * s + ey * c })
+      }
+      break
+    }
+  }
+  return out
+}
+
+/** Punkte eines beliebigen Elements (Striche: Stiftpunkte, Formen: Umriss) */
+export function elementPoints(el: SlideElement): Pt[] {
+  return el.type === 'stroke' ? el.points : shapeOutline(el.geometry, el.width)
+}
+
+export interface Bounds {
+  minX: number
+  minY: number
+  maxX: number
+  maxY: number
+}
+
+export function boundsOf(points: Pt[], pad = 0): Bounds {
+  const b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity }
+  for (const p of points) {
+    if (p.x < b.minX) b.minX = p.x
+    if (p.y < b.minY) b.minY = p.y
+    if (p.x > b.maxX) b.maxX = p.x
+    if (p.y > b.maxY) b.maxY = p.y
+  }
+  b.minX -= pad
+  b.minY -= pad
+  b.maxX += pad
+  b.maxY += pad
+  return b
+}
+
+export function elementBounds(el: SlideElement): Bounds {
+  return boundsOf(elementPoints(el), el.width / 2)
+}
+
+// ---------- Affine Abbildungen ----------
+
+/** x' = a·x + c·y + e,  y' = b·x + d·y + f  (wie DOMMatrix) */
+export interface Affine {
+  a: number
+  b: number
+  c: number
+  d: number
+  e: number
+  f: number
+}
+
+export const IDENTITY: Affine = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }
+
+export function applyAffine(m: Affine, p: Pt): Pt {
+  return { x: m.a * p.x + m.c * p.y + m.e, y: m.b * p.x + m.d * p.y + m.f }
+}
+
+/** Verschieben um (dx, dy), dann proportional skalieren mit s und drehen um θ, jeweils um Zentrum (cx, cy). */
+export function similarity(cx: number, cy: number, s: number, theta: number, dx: number, dy: number): Affine {
+  const cos = Math.cos(theta) * s
+  const sin = Math.sin(theta) * s
+  // p' = R·S·(p − c) + c + d
+  return { a: cos, b: sin, c: -sin, d: cos, e: cx + dx - cos * cx + sin * cy, f: cy + dy - sin * cx - cos * cy }
+}
+
+export function affineScale(m: Affine) {
+  return Math.hypot(m.a, m.b)
+}
+
+export function affineRotation(m: Affine) {
+  return Math.atan2(m.b, m.a)
+}
+
+/** Element mit einer Ähnlichkeitsabbildung (verschieben, proportional skalieren, drehen) verändern. */
+export function transformElement(el: SlideElement, m: Affine): SlideElement {
+  const s = affineScale(m)
+  if (el.type === 'stroke') {
+    return {
+      ...el,
+      width: el.width * s,
+      points: el.points.map((p) => {
+        const q = applyAffine(m, p)
+        return { ...p, x: Math.round(q.x * 100) / 100, y: Math.round(q.y * 100) / 100 }
+      }),
+    }
+  }
+  return { ...el, width: el.width * s, geometry: transformGeometry(el.geometry, m) }
+}
+
+export function transformGeometry(g: ShapeGeometry, m: Affine): ShapeGeometry {
+  const s = affineScale(m)
+  switch (g.kind) {
+    case 'line':
+    case 'arrow':
+      return { ...g, a: applyAffine(m, g.a), b: applyAffine(m, g.b) }
+    case 'rect':
+    case 'triangle':
+      return { ...g, points: g.points.map((p) => applyAffine(m, p)) }
+    case 'ellipse': {
+      const c = applyAffine(m, { x: g.cx, y: g.cy })
+      return { ...g, cx: c.x, cy: c.y, rx: g.rx * s, ry: g.ry * s, rotation: g.rotation + affineRotation(m) }
+    }
+  }
+}

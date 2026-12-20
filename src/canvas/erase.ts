@@ -1,7 +1,9 @@
-import { newId, type SlideElement, type Stroke, type StrokePoint } from '../model/types'
+import { newId, type Pt, type SlideElement, type StrokePoint } from '../model/types'
+import { elementPoints } from './shapeGeometry'
 
 /**
- * Radierer. Beide Modi arbeiten auf einer Arbeitskopie der Strichliste, die während der Geste
+ * Radierer. Formen werden in beiden Modi als Ganzes gelöscht (sie lassen sich nicht teilen).
+ * Beide Modi arbeiten auf einer Arbeitskopie der Strichliste, die während der Geste
  * fortlaufend aktualisiert wird. Am Ende wird sie als ein einziger Rückgängig-Schritt übernommen.
  */
 
@@ -12,13 +14,24 @@ interface Box {
   maxY: number
 }
 
-const boxes = new WeakMap<Stroke, Box>()
+const boxes = new WeakMap<SlideElement, Box>()
+const outlines = new WeakMap<SlideElement, Pt[]>()
 
-function boxOf(stroke: Stroke): Box {
+function pointsOf(el: SlideElement): Pt[] {
+  if (el.type === 'stroke') return el.points
+  let pts = outlines.get(el)
+  if (!pts) {
+    pts = elementPoints(el)
+    outlines.set(el, pts)
+  }
+  return pts
+}
+
+function boxOf(stroke: SlideElement): Box {
   let b = boxes.get(stroke)
   if (!b) {
     b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity }
-    for (const p of stroke.points) {
+    for (const p of pointsOf(stroke)) {
       if (p.x < b.minX) b.minX = p.x
       if (p.y < b.minY) b.minY = p.y
       if (p.x > b.maxX) b.maxX = p.x
@@ -41,7 +54,7 @@ function distToSegment(px: number, py: number, ax: number, ay: number, bx: numbe
 
 /** Kürzester Abstand zweier Strecken (für schnelle Bewegungen mit weit auseinanderliegenden Punkten) */
 function segmentDistance(
-  a: StrokePoint, b: StrokePoint,
+  a: Pt, b: Pt,
   c: { x: number; y: number }, d: { x: number; y: number },
 ) {
   return Math.min(
@@ -65,7 +78,7 @@ function segmentsIntersect(
   return d1 * d2 < 0 && d3 * d4 < 0
 }
 
-function nearBox(stroke: Stroke, from: { x: number; y: number }, to: { x: number; y: number }, reach: number) {
+function nearBox(stroke: SlideElement, from: { x: number; y: number }, to: { x: number; y: number }, reach: number) {
   const b = boxOf(stroke)
   return !(
     Math.max(from.x, to.x) < b.minX - reach ||
@@ -76,10 +89,10 @@ function nearBox(stroke: Stroke, from: { x: number; y: number }, to: { x: number
 }
 
 /** Wird der Strich von der Radiererbewegung from→to mit Radius r getroffen? */
-function hits(stroke: Stroke, from: { x: number; y: number }, to: { x: number; y: number }, r: number) {
+export function hits(stroke: SlideElement, from: Pt, to: Pt, r: number) {
   const reach = r + stroke.width / 2
   if (!nearBox(stroke, from, to, reach)) return false
-  const pts = stroke.points
+  const pts = pointsOf(stroke)
   if (pts.length === 1) return distToSegment(pts[0].x, pts[0].y, from.x, from.y, to.x, to.y) <= reach
   for (let i = 1; i < pts.length; i++) {
     if (segmentDistance(pts[i - 1], pts[i], from, to) <= reach) return true
@@ -91,7 +104,7 @@ function hits(stroke: Stroke, from: { x: number; y: number }, to: { x: number; y
 export function eraseWholeStrokes(
   strokes: SlideElement[], from: { x: number; y: number }, to: { x: number; y: number }, radius: number,
 ): SlideElement[] {
-  const next = strokes.filter((s) => s.type !== 'stroke' || !hits(s, from, to, radius))
+  const next = strokes.filter((s) => !hits(s, from, to, radius))
   return next.length === strokes.length ? strokes : next
 }
 
@@ -125,11 +138,12 @@ export function erasePartial(
   let changed = false
   const next: SlideElement[] = []
   for (const stroke of strokes) {
-    if (stroke.type !== 'stroke' || !hits(stroke, from, to, radius)) {
+    if (!hits(stroke, from, to, radius)) {
       next.push(stroke)
       continue
     }
     changed = true
+    if (stroke.type !== 'stroke') continue // Form: ganz löschen
     // Sichtbarer Rand zählt mit, aber nicht die volle halbe Breite (sonst wirkt der Radierer zu groß)
     const reach = radius + stroke.width * 0.3
     const pts = densify(stroke.points, Math.max(0.5, radius / 3))

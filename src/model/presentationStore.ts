@@ -1,5 +1,8 @@
-import { cloneSlide, newSlide } from './factory'
-import type { Presentation, Slide, SlideElement } from './types'
+import { cloneSlide, newLayer, newSlide } from './factory'
+import type { Layer, Presentation, Slide, SlideElement } from './types'
+
+/** Höchstens 10 Ebenen pro Slide */
+export const MAX_LAYERS = 10
 
 /** Ein Bearbeitungsschritt: ganze Präsentation vorher und nachher (unveränderliche Daten, nur Verweise). */
 interface Command {
@@ -76,6 +79,48 @@ export class PresentationStore {
     const t = title.trim() || 'Ohne Titel'
     if (t === this.doc.title) return
     this.commit({ ...this.doc, title: t })
+  }
+
+  // ---------- Ebenen ----------
+
+  /** Neue Ebene direkt über der angegebenen; gibt die neue Ebene zurück */
+  addLayer(slideId: string, aboveLayerId: string): Layer | null {
+    const slide = this.doc.slides.find((s) => s.id === slideId)
+    if (!slide || slide.layers.length >= MAX_LAYERS) return null
+    let n = slide.layers.length + 1
+    while (slide.layers.some((l) => l.name === `Ebene ${n}`)) n++
+    const layer = newLayer(`Ebene ${n}`)
+    const index = slide.layers.findIndex((l) => l.id === aboveLayerId)
+    const layers = [...slide.layers]
+    layers.splice(index < 0 ? layers.length : index + 1, 0, layer)
+    this.updateSlide(slideId, (sl) => ({ ...sl, layers }))
+    return layer
+  }
+
+  updateLayer(slideId: string, layerId: string, patch: Partial<Pick<Layer, 'name' | 'visible' | 'locked'>>) {
+    this.updateSlide(slideId, (slide) => ({
+      ...slide,
+      layers: slide.layers.map((l) => (l.id === layerId ? { ...l, ...patch } : l)),
+    }))
+  }
+
+  /** Ebene um einen Platz nach oben (+1) oder unten (−1) verschieben */
+  moveLayer(slideId: string, layerId: string, dir: 1 | -1) {
+    const slide = this.doc.slides.find((s) => s.id === slideId)
+    if (!slide) return
+    const i = slide.layers.findIndex((l) => l.id === layerId)
+    const j = i + dir
+    if (i < 0 || j < 0 || j >= slide.layers.length) return
+    const layers = [...slide.layers]
+    ;[layers[i], layers[j]] = [layers[j], layers[i]]
+    this.updateSlide(slideId, (sl) => ({ ...sl, layers }))
+  }
+
+  /** Ebene löschen; die letzte Ebene bleibt immer erhalten */
+  deleteLayer(slideId: string, layerId: string) {
+    const slide = this.doc.slides.find((s) => s.id === slideId)
+    if (!slide || slide.layers.length <= 1) return
+    this.updateSlide(slideId, (sl) => ({ ...sl, layers: sl.layers.filter((l) => l.id !== layerId) }))
   }
 
   // ---------- Slides ----------

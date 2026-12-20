@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { EraserIcon, GripIcon, MarkerIcon, PenIcon, PencilIcon } from './icons'
-import { STANDARD_COLORS, TOOL_LABELS, WIDTHS, type ToolId, type ToolState, type useTools } from './tools'
+import { EraserIcon, GripIcon, LassoIcon, MarkerIcon, PenIcon, PencilIcon, ShapesIcon } from './icons'
+import { STANDARD_COLORS, TOOL_LABELS, WIDTHS, hasColor, type ToolId, type ToolState, type useTools } from './tools'
 
 type Actions = ReturnType<typeof useTools>[1]
 
@@ -8,9 +8,11 @@ const TOOL_ICONS: Record<ToolId, () => React.JSX.Element> = {
   pen: PenIcon,
   marker: MarkerIcon,
   pencil: PencilIcon,
+  shape: ShapesIcon,
   eraser: EraserIcon,
+  lasso: LassoIcon,
 }
-const TOOL_ORDER: ToolId[] = ['pen', 'marker', 'pencil', 'eraser']
+const TOOL_ORDER: ToolId[] = ['pen', 'marker', 'pencil', 'shape', 'eraser', 'lasso']
 
 const POS_KEY = 'presentdrawing.toolbarPos.v1'
 
@@ -35,7 +37,8 @@ export default function Toolbar({ state, actions }: { state: ToolState; actions:
 
   const active = state.active
   const isEraser = active === 'eraser'
-  const settings = isEraser ? state.eraser : state[active]
+  const isLasso = active === 'lasso'
+  const settings = isEraser ? state.eraser : hasColor(active) ? state[active] : { width: 0 }
   const spec = WIDTHS[active]
 
   // Position in den sichtbaren Bereich zwingen (z. B. nach Drehen des iPad)
@@ -79,7 +82,7 @@ export default function Toolbar({ state, actions }: { state: ToolState; actions:
   }
 
   const onToolTap = (id: ToolId) => {
-    if (id === active) setPanelOpen((o) => !o)
+    if (id === active) setPanelOpen((o) => !o && id !== 'lasso')
     else {
       actions.select(id)
       setPanelOpen(false)
@@ -108,7 +111,7 @@ export default function Toolbar({ state, actions }: { state: ToolState; actions:
 
       {TOOL_ORDER.map((id) => {
         const Icon = TOOL_ICONS[id]
-        const color = id === 'eraser' ? undefined : state[id].color
+        const color = hasColor(id) ? state[id].color : undefined
         return (
           <button
             key={id}
@@ -124,9 +127,9 @@ export default function Toolbar({ state, actions }: { state: ToolState; actions:
         )
       })}
 
-      <span className="divider" />
+      {!isLasso && <span className="divider" />}
 
-      {isEraser ? (
+      {isLasso ? null : isEraser ? (
         <button
           className="mode-btn"
           onClick={() => actions.setEraserMode(state.eraser.mode === 'stroke' ? 'partial' : 'stroke')}
@@ -140,11 +143,11 @@ export default function Toolbar({ state, actions }: { state: ToolState; actions:
           onClick={() => setPanelOpen((o) => !o)}
           aria-label="Farbe wählen"
         >
-          <span style={{ background: state[active].color }} />
+          <span style={{ background: hasColor(active) ? state[active].color : undefined }} />
         </button>
       )}
 
-      {spec.presets.map((w, i) => (
+      {!isLasso && spec.presets.map((w, i) => (
         <button
           key={i}
           className={`width-btn ${w === settings.width ? 'active' : ''}`}
@@ -180,7 +183,9 @@ function ToolPanel({
 }) {
   const active = state.active
   const isEraser = active === 'eraser'
-  const settings = isEraser ? state.eraser : state[active]
+  // Das Panel öffnet nur für Werkzeuge mit Farbe oder den Radierer
+  const colorTool = hasColor(active) ? active : 'pen'
+  const settings = isEraser ? state.eraser : state[colorTool]
   const spec = WIDTHS[active]
   /** Im Farbwähler gewählte, noch nicht bestätigte Farbe */
   const [pending, setPending] = useState<string | null>(null)
@@ -217,7 +222,7 @@ function ToolPanel({
             {STANDARD_COLORS.map((c) => (
               <button
                 key={c}
-                className={`swatch ${c === state[active].color ? 'active' : ''}`}
+                className={`swatch ${c === state[colorTool].color ? 'active' : ''}`}
                 onClick={() => actions.setColor(c)}
                 aria-label={`Farbe ${c}`}
               >
@@ -237,7 +242,7 @@ function ToolPanel({
             {custom.map((c) => (
               <button
                 key={c}
-                className={`swatch ${!editing && c === state[active].color ? 'active' : ''} ${editing ? 'removable' : ''}`}
+                className={`swatch ${!editing && c === state[colorTool].color ? 'active' : ''} ${editing ? 'removable' : ''}`}
                 onClick={() => {
                   if (editing) {
                     actions.removeCustomColor(c)
@@ -257,7 +262,7 @@ function ToolPanel({
                 <input
                   type="color"
                   className="color-overlay"
-                  value={pending ?? state[active].color}
+                  value={pending ?? state[colorTool].color}
                   onChange={(e) => setPending(e.target.value)}
                 />
               </label>

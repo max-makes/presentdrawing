@@ -40,8 +40,40 @@ export interface Stroke {
   points: StrokePoint[]
 }
 
-/** Alle Elementarten einer Ebene. Formen, Textboxen und Bilder folgen in M5/M6. */
-export type SlideElement = Stroke
+/** Punkt in Slide-Einheiten */
+export interface Pt {
+  x: number
+  y: number
+}
+
+export type ShapeKind = 'line' | 'arrow' | 'rect' | 'ellipse' | 'triangle'
+
+/**
+ * Geometrie einer Form in Slide-Einheiten.
+ * - line/arrow: Anfangs- und Endpunkt (Pfeilspitze bei b)
+ * - rect: 4 Ecken in Umlaufreihenfolge (darf gedreht sein)
+ * - triangle: 3 Ecken
+ * - ellipse: Mittelpunkt, Halbachsen, Drehung in Radiant
+ */
+export type ShapeGeometry =
+  | { kind: 'line' | 'arrow'; a: Pt; b: Pt }
+  | { kind: 'rect' | 'triangle'; points: Pt[] }
+  | { kind: 'ellipse'; cx: number; cy: number; rx: number; ry: number; rotation: number }
+
+export interface Shape {
+  id: string
+  type: 'shape'
+  /** Werkzeug, mit dem die Form gezeichnet wurde – bestimmt die Darstellung (Stift, Marker, Bleistift) */
+  tool: StrokeTool
+  color: string
+  /** Linienbreite in Slide-Einheiten */
+  width: number
+  opacity: number
+  geometry: ShapeGeometry
+}
+
+/** Alle Elementarten einer Ebene. Textboxen und Bilder folgen in M6. */
+export type SlideElement = Stroke | Shape
 
 export interface Layer {
   id: string
