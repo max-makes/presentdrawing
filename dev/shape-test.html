@@ -1,9 +1,9 @@
 <!doctype html>
 <html><body style="margin:0;font:12px sans-serif">
-<canvas id="c" width="1800" height="1000" style="width:900px;height:500px"></canvas>
+<canvas id="c" width="1800" height="1600" style="width:900px;height:800px"></canvas>
 <pre id="out"></pre>
 <script type="module">
-import { recognizeShape } from '/src/canvas/shapeRecognize.ts'
+import { recognizeShape, recognizeArrowHead } from '/src/canvas/shapeRecognize.ts'
 import { shapePath } from '/src/canvas/shapeGeometry.ts'
 // Handgezeichnete Formen nachstellen: Zittern, ungenauer Schluss, Überschwinger
 let seed = 11
@@ -13,6 +13,11 @@ const seg = (a, b, n = 30) => Array.from({ length: n }, (_, i) => ({ x: a.x + (b
 const poly = (ps, close = 1.0) => { const out = []; for (let i = 0; i < ps.length; i++) out.push(...seg(ps[i], ps[(i + 1) % ps.length])); const n = Math.floor(out.length * close); return out.slice(0, n) }
 const ellipse = (cx, cy, rx, ry, rot, turns = 1.05, start = 0.3) => Array.from({ length: 120 }, (_, i) => { const t = start + i / 119 * Math.PI * 2 * turns; const ex = rx * Math.cos(t), ey = ry * Math.sin(t); return { x: cx + ex * Math.cos(rot) - ey * Math.sin(rot), y: cy + ex * Math.sin(rot) + ey * Math.cos(rot) } })
 const arrow = (a, b) => { const head = [{ x: b.x - 25, y: b.y - 22 }, b, { x: b.x - 28, y: b.y + 20 }]; return [...seg(a, b, 40), ...seg(b, head[0], 10), ...seg(head[0], b, 10), ...seg(b, head[2], 10)] }
+const rot = (v, a) => ({ x: v.x * Math.cos(a) - v.y * Math.sin(a), y: v.x * Math.sin(a) + v.y * Math.cos(a) })
+const barbs = (a, b, len, spread) => { const L = Math.hypot(b.x - a.x, b.y - a.y); const u = { x: (a.x - b.x) / L * len, y: (a.y - b.y) / L * len }; const l = rot(u, spread), r = rot(u, -spread); return [{ x: b.x + l.x, y: b.y + l.y }, { x: b.x + r.x, y: b.y + r.y }] }
+const arrowV = (a, b, len, spread) => { const [l, r] = barbs(a, b, len, spread); return [...seg(a, b, 40), ...seg(b, l, 10), ...seg(l, b, 10), ...seg(b, r, 10), r] }
+const arrowTri = (a, b) => { const [l, r] = barbs(a, b, 30, 0.5); return [...seg(a, b, 40), ...seg(b, l, 10), ...seg(l, r, 10), ...seg(r, b, 10)] }
+const bent = (a, b) => Array.from({ length: 40 }, (_, i) => { const t = i / 39; return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t - Math.sin(t * Math.PI) * 8 } })
 const cases = [
   ['Linie', jitter(seg({ x: 40, y: 60 }, { x: 260, y: 75 }, 50), 2)],
   ['Pfeil', jitter(arrow({ x: 300, y: 80 }, { x: 520, y: 40 }), 1.5)],
@@ -22,6 +27,12 @@ const cases = [
   ['Ellipse', jitter(ellipse(820, 200, 90, 45, 0.4), 2)],
   ['Dreieck', jitter(poly([{ x: 100, y: 420 }, { x: 200, y: 300 }, { x: 290, y: 430 }], 1.02), 2)],
   ['Gekritzel (nichts)', jitter(Array.from({ length: 80 }, (_, i) => ({ x: 400 + i * 3, y: 380 + Math.sin(i / 3) * 30 })), 2)],
+  // Pfeil-Varianten
+  ['Pfeil kurz, große Spitze', jitter(arrowV({ x: 40, y: 520 }, { x: 140, y: 500 }, 45, 0.5), 1.5)],
+  ['Pfeil Spitze als Dreieck', jitter(arrowTri({ x: 180, y: 560 }, { x: 380, y: 520 }), 1.5)],
+  ['Pfeil Spitze zuerst', jitter(arrowV({ x: 420, y: 560 }, { x: 620, y: 600 }, 35, 0.5).reverse(), 1.5)],
+  ['Pfeil leicht gebogen + Halten', jitter([...bent({ x: 660, y: 520 }, { x: 860, y: 560 }), ...arrowV({ x: 660, y: 520 }, { x: 860, y: 560 }, 30, 0.45).slice(40), ...Array(30).fill({ x: 840, y: 548 })], 1.5)],
+  ['Pfeil nach links unten', jitter(arrowV({ x: 300, y: 650 }, { x: 80, y: 760 }, 30, 0.5), 1.5)],
   ['Haken (nichts)', jitter([...seg({ x: 650, y: 330 }, { x: 700, y: 430 }), ...seg({ x: 700, y: 430 }, { x: 800, y: 340 })], 1.5)],
 ]
 const ctx = document.getElementById('c').getContext('2d'); ctx.scale(2, 2); ctx.lineWidth = 2; ctx.lineCap = 'round'
@@ -32,6 +43,11 @@ for (const [name, pts] of cases) {
   lines.push(`${name}: ${g ? g.kind : '—'}`)
   if (g) { ctx.strokeStyle = '#2f5bea'; ctx.lineWidth = 3; ctx.stroke(shapePath({ geometry: g, width: 3 })); ctx.lineWidth = 2 }
 }
+const vHead = jitter([...seg({ x: 900, y: 300 }, { x: 940, y: 330 }, 12), ...seg({ x: 940, y: 330 }, { x: 900, y: 360 }, 12), { x: 900, y: 360 }], 1)
+const h = recognizeArrowHead(vHead)
+lines.push('V-Spitze: ' + (h ? 'tip ' + Math.round(h.tip.x) + ',' + Math.round(h.tip.y) + ' dir ' + h.dir.x.toFixed(2) + ',' + h.dir.y.toFixed(2) : '—'))
+const hook = recognizeArrowHead(jitter([...seg({ x: 650, y: 330 }, { x: 700, y: 430 }), ...seg({ x: 700, y: 430 }, { x: 800, y: 340 })], 1.5))
+lines.push('Haken als V: ' + (hook ? 'erkannt' : '—'))
 document.getElementById('out').textContent = lines.join('\n')
 window.result = lines
 </script>

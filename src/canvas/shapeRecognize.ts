@@ -99,30 +99,92 @@ function recognizeLine(pts: Pt[]): ShapeGeometry | null {
   return { kind: 'line', a, b: { x: a.x + Math.cos(angle) * chord, y: a.y + Math.sin(angle) * chord } }
 }
 
-/** Pfeil in einem Zug: gerader Schaft, am Ende eine kurze Spitze, die zurückläuft. */
-function recognizeArrow(pts: Pt[]): ShapeGeometry | null {
-  const n = pts.length
-  for (let k = n - 4; k >= Math.floor(n * 0.45); k--) {
-    const shaft = pts.slice(0, k + 1)
-    const s = straightness(shaft)
-    if (s.ratio < 0.94 || s.maxDev > Math.max(6, s.chord * 0.06)) continue
-    const tip = pts[k]
-    const tail = pts.slice(k)
-    const tailLen = pathLength(tail)
-    if (tailLen < s.chord * 0.12 || tailLen > s.chord * 1.3) continue
-    const ux = (tip.x - pts[0].x) / s.chord
-    const uy = (tip.y - pts[0].y) / s.chord
-    let maxR = 0
-    let back = 0
-    for (const p of tail) {
-      maxR = Math.max(maxR, dist(p, tip))
-      back += (p.x - tip.x) * ux + (p.y - tip.y) * uy
+/**
+ * Pfeil in einem Zug: gerader Schaft bis zur Spitze (dem vom Anfang am weitesten entfernten Punkt),
+ * danach die Spitze mit Strichen auf beiden Seiten des Schafts, die zurücklaufen.
+ * Funktioniert für „Schaft, dann Spitze“ und (umgedreht geprüft) für „Spitze, dann Schaft“.
+ */
+function arrowFrom(pts: Pt[]): ShapeGeometry | null {
+  const start = pts[0]
+  let far = 0
+  let farIdx = 0
+  pts.forEach((p, i) => {
+    const d = dist(p, start)
+    if (d > far) {
+      far = d
+      farIdx = i
     }
-    // Spitze bleibt nahe am Schaftende und läuft im Mittel zurück
-    if (maxR > s.chord * 0.45 || back / tail.length > -s.chord * 0.02) continue
-    return { kind: 'arrow', a: pts[0], b: tip }
+  })
+  // Die Spitze wird oft mehrfach besucht (hin und zurück zu den Widerhaken): ersten Besuch nehmen
+  const tipIdx = pts.findIndex((p) => dist(p, start) >= far * 0.97)
+  if (tipIdx < pts.length * 0.25 || tipIdx > pts.length - 4) return null
+  const shaft = pts.slice(0, tipIdx + 1)
+  const s = straightness(shaft)
+  if (s.ratio < 0.9 || s.maxDev > Math.max(8, s.chord * 0.08)) return null
+  const tip = pts[farIdx]
+  const tail = pts.slice(tipIdx)
+  const tailLen = pathLength(tail)
+  if (tailLen < s.chord * 0.08) return null
+  const len = dist(tip, start)
+  const ux = (tip.x - start.x) / len
+  const uy = (tip.y - start.y) / len
+  const side = Math.max(4, s.chord * 0.03)
+  let minLat = 0
+  let maxLat = 0
+  let back = 0
+  for (const p of tail) {
+    const dx = p.x - tip.x
+    const dy = p.y - tip.y
+    if (Math.hypot(dx, dy) > s.chord * 0.6) return null
+    const lat = -dx * uy + dy * ux
+    minLat = Math.min(minLat, lat)
+    maxLat = Math.max(maxLat, lat)
+    back += dx * ux + dy * uy
   }
-  return null
+  // Spitze links und rechts vom Schaft, im Mittel zurücklaufend
+  if (minLat > -side || maxLat < side || back / tail.length > -s.chord * 0.01) return null
+  return { kind: 'arrow', a: start, b: tip }
+}
+
+function recognizeArrow(pts: Pt[]): ShapeGeometry | null {
+  return arrowFrom(pts) ?? arrowFrom([...pts].reverse())
+}
+
+/**
+ * Einzelne Pfeilspitze („V“), die nachträglich an eine Linie gezeichnet wird.
+ * Ergebnis: Scheitelpunkt und Richtung, in die die Spitze zeigt.
+ */
+export function recognizeArrowHead(raw: Pt[]): { tip: Pt; dir: Pt; size: number } | null {
+  if (raw.length < 3 || pathLength(raw) < MIN_LENGTH * 0.6) return null
+  const pts = resample(raw, RESAMPLE_N)
+  // Scheitel = Punkt mit dem größten Abstand zur Verbindung von Anfang und Ende
+  const a = pts[0]
+  const c = pts[pts.length - 1]
+  let vi = 0
+  let best = 0
+  pts.forEach((p, i) => {
+    const d = distToSegment(p, a, c)
+    if (d > best) {
+      best = d
+      vi = i
+    }
+  })
+  if (vi < 3 || vi > pts.length - 4) return null
+  const v = pts[vi]
+  const leg1 = straightness(pts.slice(0, vi + 1))
+  const leg2 = straightness(pts.slice(vi))
+  if (leg1.ratio < 0.85 || leg2.ratio < 0.85) return null
+  const ratio = leg1.chord / (leg2.chord || 1)
+  if (ratio < 0.33 || ratio > 3) return null
+  const u1 = { x: (a.x - v.x) / leg1.chord, y: (a.y - v.y) / leg1.chord }
+  const u2 = { x: (c.x - v.x) / leg2.chord, y: (c.y - v.y) / leg2.chord }
+  const angle = Math.acos(Math.max(-1, Math.min(1, u1.x * u2.x + u1.y * u2.y)))
+  if (angle < 15 * DEG || angle > 130 * DEG) return null
+  // Die Spitze zeigt entgegen der Winkelhalbierenden
+  const bx = -(u1.x + u2.x)
+  const by = -(u1.y + u2.y)
+  const bl = Math.hypot(bx, by) || 1
+  return { tip: v, dir: { x: bx / bl, y: by / bl }, size: Math.max(leg1.chord, leg2.chord) }
 }
 
 function quantile(values: number[], q: number) {

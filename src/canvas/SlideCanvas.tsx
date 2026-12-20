@@ -13,7 +13,7 @@ import {
   transformFrame, type Frame,
 } from './selection'
 import { IDENTITY, similarity, transformElement, type Affine } from './shapeGeometry'
-import { recognizeShape } from './shapeRecognize'
+import { recognizeArrowHead, recognizeShape } from './shapeRecognize'
 import { drawLiveStroke } from './strokeRender'
 
 /** Abbildung Slide-Einheiten → CSS-Pixel: screen = slide * scale + offset */
@@ -177,10 +177,14 @@ export default function SlideCanvas({
     menu: null as MenuPos | null,
     sel: null as Selection | null,
     manip: null as Manip | null,
+    /** Finger, der gerade die Auswahl verändert (-1 = keiner) */
+    touchManip: -1,
     /** Lasso-Linie wird gezogen */
     lassoing: false,
     /** Beim Halten erkannte Form, die den laufenden Strich ersetzt */
     snapped: null as Shape | null,
+    /** Die erkannte Form ersetzt dieses Element (Pfeilspitze an eine Linie gesetzt) */
+    snappedReplaces: null as string | null,
     hold: { x: 0, y: 0, timer: 0 },
     rendered: null as Rendered | null,
     /** Zwischenbild während Zoom/Verschieben: Basis-Ebene wird nur skaliert, nicht neu gezeichnet */
@@ -569,6 +573,31 @@ export default function SlideCanvas({
     setColorsOpen(false)
   }
 
+  /**
+   * Strich umwandeln: eigene Form – oder eine Pfeilspitze („V“), die an das Ende einer
+   * vorhandenen Linie gezeichnet wurde und diese zum Pfeil macht.
+   */
+  const recognize = (points: Pt[], t: ActiveTool): { shape: Shape; replaces: string | null } | null => {
+    const g = recognizeShape(points)
+    if (g) return { shape: makeShape(t, g), replaces: null }
+    const head = recognizeArrowHead(points)
+    if (!head) return null
+    let best: { shape: Shape; d: number } | null = null
+    for (const el of activeElements()) {
+      if (el.type !== 'shape' || el.geometry.kind !== 'line') continue
+      const { a, b } = el.geometry
+      for (const [end, other] of [[b, a], [a, b]] as const) {
+        const d = Math.hypot(end.x - head.tip.x, end.y - head.tip.y)
+        const len = Math.hypot(end.x - other.x, end.y - other.y) || 1
+        // Spitze nahe am Linienende und in Verlängerung der Linie ausgerichtet
+        const along = ((end.x - other.x) * head.dir.x + (end.y - other.y) * head.dir.y) / len
+        if (d > Math.max(40, head.size * 0.9) || along < 0.6) continue
+        if (!best || d < best.d) best = { shape: { ...el, geometry: { kind: 'arrow', a: other, b: end } }, d }
+      }
+    }
+    return best ? { shape: best.shape, replaces: best.shape.id } : null
+  }
+
   const invalidate = (base = true, live = true) => {
     if (base) s.baseDirty = true
     if (live) s.liveDirty = true
@@ -724,7 +753,7 @@ export default function SlideCanvas({
     }
 
     /** Griff oder Rahmeninneres unter dem Punkt */
-    const grabAt = (p: Pt): Grab | null => {
+    const grabAt = (p: Pt, allowMove = s.tool.id === 'lasso'): Grab | null => {
       if (!s.sel) return null
       const hit = HANDLE_HIT / s.view.scale
       let best: Grab | null = null
@@ -737,7 +766,7 @@ export default function SlideCanvas({
         }
       }
       if (best) return best
-      if (s.tool.id !== 'lasso') return null
+      if (!allowMove) return null
       const f = s.sel.frame
       const local = slideToFrame(f, p)
       const pad = hit / 2
@@ -829,9 +858,10 @@ export default function SlideCanvas({
       if (t !== 'pen' && t !== 'marker' && t !== 'pencil') return
       s.hold.timer = window.setTimeout(() => {
         if (s.penId === -1 || s.snapped || s.points.length < 4) return
-        const g = recognizeShape(s.points)
-        if (g) {
-          s.snapped = makeShape(s.strokeTool, g)
+        const r = recognize(s.points, s.strokeTool)
+        if (r) {
+          s.snapped = r.shape
+          s.snappedReplaces = r.replaces
           invalidate(false, true)
         }
       }, HOLD_MS)
@@ -847,6 +877,10 @@ export default function SlideCanvas({
           return
         }
         capture(e)
+        if (s.touchManip !== -1) {
+          finishManip(true)
+          s.touchManip = -1
+        }
         s.penId = e.pointerId
         s.penStart = e.timeStamp
         s.strokeTool = s.tool
@@ -881,6 +915,22 @@ export default function SlideCanvas({
       if (s.penId !== -1) return
 
       const count = activeTouches().length
+      // Ein Finger auf der Auswahl: verschieben, skalieren, drehen (Finger zeichnen nie)
+      if (count === 1 && s.sel && !s.manip && !s.layerBlocked) {
+        const p = toSlide(e.clientX, e.clientY)
+        const grab = grabAt(p, true)
+        if (grab) {
+          s.touchManip = e.pointerId
+          s.tap = null
+          startManip(grab, p)
+          return
+        }
+      }
+      // Zweiter Finger: Veränderung abbrechen, stattdessen zoomen
+      if (s.touchManip !== -1) {
+        finishManip(true)
+        s.touchManip = -1
+      }
       if (count === 1 || !s.tap) s.tap = { startTime: e.timeStamp, maxFingers: count, moved: false }
       else s.tap.maxFingers = Math.max(s.tap.maxFingers, count)
       if (count >= 2) startPinch()
@@ -911,6 +961,10 @@ export default function SlideCanvas({
         invalidate(false, true)
         return
       }
+      if (e.pointerId === s.touchManip && s.manip) {
+        updateManip(toSlide(e.clientX, e.clientY))
+        return
+      }
       const t = s.touches.get(e.pointerId)
       if (!t) return
       const pos = local(e)
@@ -939,9 +993,11 @@ export default function SlideCanvas({
       const points = s.points
       const t = s.strokeTool
       const snapped = s.snapped
+      let replaces = s.snappedReplaces
       s.penId = -1
       s.points = []
       s.snapped = null
+      s.snappedReplaces = null
       clearTimeout(s.hold.timer)
       if (s.manip) {
         finishManip(cancelled)
@@ -965,11 +1021,16 @@ export default function SlideCanvas({
         // Formen-Werkzeug: jeder Strich wird umgewandelt; beim Halten ist die Form schon erkannt
         let shape = snapped
         if (!shape && t.id === 'shape') {
-          const g = recognizeShape(points)
-          if (g) shape = makeShape(t, g)
+          const r = recognize(points, t)
+          if (r) {
+            shape = r.shape
+            replaces = r.replaces
+          }
         }
         if (shape) {
-          s.callbacks.onElementAdd(shape)
+          const sh0 = shape
+          if (replaces) s.callbacks.onLayerReplace(activeElements().map((e) => (e.id === replaces ? sh0 : e)))
+          else s.callbacks.onElementAdd(shape)
           // Neue Form gleich zum Anpassen an den Griffen auswählen
           const sh = shape
           s.sel = {
@@ -997,6 +1058,12 @@ export default function SlideCanvas({
     const onPointerUp = (e: PointerEvent, cancelled = false) => {
       if (e.pointerId === s.penId) {
         finishStroke(cancelled)
+        return
+      }
+      if (e.pointerId === s.touchManip) {
+        s.touches.delete(e.pointerId)
+        s.touchManip = -1
+        if (s.manip) finishManip(cancelled)
         return
       }
       const t = s.touches.get(e.pointerId)

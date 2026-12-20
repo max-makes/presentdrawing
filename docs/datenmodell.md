@@ -150,7 +150,8 @@ Nicht erkannt → der Strich bleibt unverändert. Eine erkannte Form wird gleich
 
 Ablauf (Strich auf 96 gleichmäßig verteilte Punkte umgerechnet, Mindestlänge 30 Einheiten):
 1. **Linie:** Sehne / Weglänge ≥ 0,92 und größte Abweichung ≤ max(6, 7 % der Länge). Winkel nahe 0°/90° (±4°) wird eingerastet.
-2. **Offener Strich → Pfeil:** gerader Schaft (≥ 45 % des Strichs, Sehne/Weg ≥ 0,94), danach eine Spitze, die 12–130 % der Schaftlänge lang ist, nahe am Schaftende bleibt und im Mittel zurückläuft.
+2. **Offener Strich → Pfeil (ein Zug):** Spitze = vom Anfang am weitesten entfernter Punkt (erster Besuch, ≥ 97 % des Abstands). Davor ein gerader Schaft (≥ 25 % der Punkte, Sehne/Weg ≥ 0,9, Abweichung ≤ max(8, 8 %)). Danach Widerhaken: mindestens 8 % der Schaftlänge, alle Punkte innerhalb von 60 % der Schaftlänge um die Spitze, **auf beiden Seiten** des Schafts (≥ max(4, 3 %)) und im Mittel zurücklaufend. Wird auch umgekehrt geprüft (Spitze zuerst gezeichnet). Zufallstest: 189 von 200 verzitterten Pfeilen erkannt, keine Fehltreffer bei 200 Kritzeleien.
+   **Pfeilspitze nachträglich:** Ein „V“ (zwei gerade Schenkel, Winkel 15–130°, Längenverhältnis 1:3 bis 3:1), das nahe am Ende einer vorhandenen **Linie** (≤ max(40, 0,9 × Schenkellänge)) in deren Richtung zeigt, macht diese Linie zum Pfeil (gleiche id, ein Rückgängig-Schritt).
 3. **Geschlossen** (Abstand Anfang–Ende < 30 % der Größe): Eckpunkte per Ramer-Douglas-Peucker (ε = 6 % der Diagonale), fast gerade Knicke (< 28°) entfallen.
    - 3 Ecken und mittlere Abweichung < 5 % der Diagonale → **Dreieck**
    - 4 Ecken und Abweichung < 5 % → **Rechteck**, ausgerichtet an der längsten Kante (nahe der Achsen ±8° eingerastet), Größe aus den 4–96-%-Quantilen
@@ -165,6 +166,7 @@ Testseite: `npm run dev`, dann `/dev/shape-test.html`.
 - Auswahlrahmen mit Griffen: Ecken **skalieren proportional** (gegenüberliegende Ecke bleibt fest), runder Griff oben **dreht** (Einrasten auf 45°-Schritte ±3°), Ziehen im Rahmen **verschiebt**.
 - Einzelne Form: statt der Eckgriffe die Formgriffe – Endpunkte (Linie, Pfeil), Ecken (Rechteck bleibt rechtwinklig, gegenüberliegende Ecke fest; Dreieck frei), Achsenenden (Ellipse, symmetrisch um die Mitte).
 - Menü: **Duplizieren** (Kopie um 30 Einheiten versetzt, wird ausgewählt), **Farbe** (Standard- und eigene Farben), **Löschen**.
+- Verändern geht mit dem Stift und mit **einem Finger** (Finger auf Rahmen oder Griff). Ein zweiter Finger bricht ab und zoomt stattdessen. Mit Zeichenwerkzeugen greift der Stift nur die Griffe, sonst wird gezeichnet.
 - Antippen außerhalb (Stift oder ein Finger) und Werkzeugwechsel heben die Auswahl auf.
 - Skalieren ändert bei Strichen Punkte und `width`; bei Formen Geometrie und `width`. Druck und Neigung bleiben.
 - Jede Veränderung ist **ein** Rückgängig-Schritt.
