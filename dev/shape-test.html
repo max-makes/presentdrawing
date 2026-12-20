@@ -3,7 +3,7 @@
 <canvas id="c" width="1800" height="1600" style="width:900px;height:800px"></canvas>
 <pre id="out"></pre>
 <script type="module">
-import { recognizeShape, recognizeArrowHead } from '/src/canvas/shapeRecognize.ts'
+import { recognizeShape, matchArrowHead } from '/src/canvas/shapeRecognize.ts'
 import { shapePath } from '/src/canvas/shapeGeometry.ts'
 // Handgezeichnete Formen nachstellen: Zittern, ungenauer Schluss, Überschwinger
 let seed = 11
@@ -44,9 +44,9 @@ for (const [name, pts] of cases) {
   if (g) { ctx.strokeStyle = '#2f5bea'; ctx.lineWidth = 3; ctx.stroke(shapePath({ geometry: g, width: 3 })); ctx.lineWidth = 2 }
 }
 const vHead = jitter([...seg({ x: 900, y: 300 }, { x: 940, y: 330 }, 12), ...seg({ x: 940, y: 330 }, { x: 900, y: 360 }, 12), { x: 900, y: 360 }], 1)
-const h = recognizeArrowHead(vHead)
-lines.push('V-Spitze: ' + (h ? 'tip ' + Math.round(h.tip.x) + ',' + Math.round(h.tip.y) + ' dir ' + h.dir.x.toFixed(2) + ',' + h.dir.y.toFixed(2) : '—'))
-const hook = recognizeArrowHead(jitter([...seg({ x: 650, y: 330 }, { x: 700, y: 430 }), ...seg({ x: 700, y: 430 }, { x: 800, y: 340 })], 1.5))
+const h = matchArrowHead(vHead, [{ kind: 'line', a: { x: 600, y: 330 }, b: { x: 940, y: 330 } }])
+lines.push('V-Spitze an Linie: ' + (h ? h.geometry.kind + ' bis ' + Math.round(h.geometry.b.x) + ',' + Math.round(h.geometry.b.y) : '—'))
+const hook = matchArrowHead(jitter([...seg({ x: 650, y: 330 }, { x: 700, y: 430 }), ...seg({ x: 700, y: 430 }, { x: 800, y: 340 })], 1.5), [{ kind: 'line', a: { x: 300, y: 330 }, b: { x: 700, y: 430 } }])
 lines.push('Haken als V: ' + (hook ? 'erkannt' : '—'))
 document.getElementById('out').textContent = lines.join('\n')
 window.result = lines

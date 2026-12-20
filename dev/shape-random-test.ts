@@ -1,5 +1,5 @@
 // Zufallstest der Formen-Erkennung mit handgezeichnet wirkenden Strichen. Start: node dev/shape-random-test.ts
-import { recognizeShape, matchArrowHead, recognizeArrowHead, recognizeBarb, type LinearGeometry } from '../src/canvas/shapeRecognize.ts'
+import { recognizeShape, matchArrowHead, headPieces, type LinearGeometry } from '../src/canvas/shapeRecognize.ts'
 
 type Pt = { x: number; y: number }
 let seed = 12345
@@ -176,7 +176,7 @@ if (process.env.DBG2) {
         if (m) { lines[m.index] = m.geometry; return }
         const g = recognizeShape(pts)
         if (g && (g.kind === 'line' || g.kind === 'arrow')) { lines.push(g as LinearGeometry); return }
-        const key = `s${si}:${g?.kind ?? 'none'} head=${!!recognizeArrowHead(pts)} barb=${!!recognizeBarb(pts)} lines=${lines.length}`
+        const key = `s${si}:${g?.kind ?? 'none'} pieces=${headPieces(pts)?.length ?? '-'} lines=${lines.length}`
         reasons[key] = (reasons[key] ?? 0) + 1
       })
     }

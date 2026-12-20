@@ -199,6 +199,8 @@ export default function SlideCanvas({
     // aktiver Strich
     penId: -1,
     penStart: 0,
+    /** Zeitstempel des letzten übernommenen Stiftpunkts */
+    lastStamp: 0,
     points: [] as StrokePoint[],
     hover: null as { x: number; y: number } | null,
     // Finger
@@ -884,6 +886,7 @@ export default function SlideCanvas({
         }
         s.penId = e.pointerId
         s.penStart = e.timeStamp
+        s.lastStamp = e.timeStamp
         s.strokeTool = s.tool
         s.points = [makePoint(e)]
         s.hover = null
@@ -949,6 +952,10 @@ export default function SlideCanvas({
         if (s.snapped) return
         const events = e.getCoalescedEvents?.() ?? []
         for (const ce of events.length ? events : [e]) {
+          // Safari (iPad) liefert in getCoalescedEvents teils schon gemeldete Punkte erneut:
+          // nur zeitlich neue Punkte übernehmen, sonst springt der Strich zurück
+          if (ce.timeStamp <= s.lastStamp) continue
+          s.lastStamp = ce.timeStamp
           const pt = makePoint(ce)
           if (s.strokeTool.id === 'eraser') eraseStep(s.points[s.points.length - 1], pt)
           s.points.push(pt)
