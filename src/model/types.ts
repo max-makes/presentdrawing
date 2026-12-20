@@ -46,17 +46,20 @@ export interface Pt {
   y: number
 }
 
-export type ShapeKind = 'line' | 'arrow' | 'rect' | 'ellipse' | 'triangle'
+export type ShapeKind = 'line' | 'arrow' | 'curvedArrow' | 'rect' | 'ellipse' | 'triangle'
 
 /**
  * Geometrie einer Form in Slide-Einheiten.
  * - line/arrow: Anfangs- und Endpunkt (Pfeilspitze bei b)
+ * - curvedArrow: kubische Bézier-Kurve a → b mit Kontrollpunkten c1, c2 (Pfeilspitze bei b);
+ *   ein Bogen oder eine S-Kurve
  * - rect: 4 Ecken in Umlaufreihenfolge (darf gedreht sein)
  * - triangle: 3 Ecken
  * - ellipse: Mittelpunkt, Halbachsen, Drehung in Radiant
  */
 export type ShapeGeometry =
   | { kind: 'line' | 'arrow'; a: Pt; b: Pt }
+  | { kind: 'curvedArrow'; a: Pt; c1: Pt; c2: Pt; b: Pt }
   | { kind: 'rect' | 'triangle'; points: Pt[] }
   | { kind: 'ellipse'; cx: number; cy: number; rx: number; ry: number; rotation: number }
 

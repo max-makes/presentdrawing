@@ -14,6 +14,38 @@ export function arrowHead(a: Pt, b: Pt, width: number): [Pt, Pt] {
   return [rot(spread), rot(-spread)]
 }
 
+type CurveGeometry = Extract<ShapeGeometry, { kind: 'curvedArrow' }>
+
+/** Punkt der kubischen Bézier-Kurve bei t (0…1) */
+export function bezierPoint(g: { a: Pt; c1: Pt; c2: Pt; b: Pt }, t: number): Pt {
+  const u = 1 - t
+  const w0 = u * u * u
+  const w1 = 3 * u * u * t
+  const w2 = 3 * u * t * t
+  const w3 = t * t * t
+  return {
+    x: w0 * g.a.x + w1 * g.c1.x + w2 * g.c2.x + w3 * g.b.x,
+    y: w0 * g.a.y + w1 * g.c1.y + w2 * g.c2.y + w3 * g.b.y,
+  }
+}
+
+/** Pfeilspitze am Ende der Kurve, ausgerichtet an deren letztem Stück */
+export function curveArrowHead(g: CurveGeometry, width: number): [Pt, Pt] {
+  const q = bezierPoint(g, 0.92)
+  const dx = g.b.x - q.x
+  const dy = g.b.y - q.y
+  const dl = Math.hypot(dx, dy) || 1
+  // Länge der Kurve grob über 16 Stücke
+  let len = 0
+  let prev = g.a
+  for (let i = 1; i <= 16; i++) {
+    const p = bezierPoint(g, i / 16)
+    len += Math.hypot(p.x - prev.x, p.y - prev.y)
+    prev = p
+  }
+  return arrowHead({ x: g.b.x - (dx / dl) * len, y: g.b.y - (dy / dl) * len }, g.b, width)
+}
+
 export function shapePath(shape: Shape): Path2D {
   const g = shape.geometry
   const path = new Path2D()
@@ -28,6 +60,15 @@ export function shapePath(shape: Shape): Path2D {
         path.lineTo(g.b.x, g.b.y)
         path.lineTo(r.x, r.y)
       }
+      break
+    }
+    case 'curvedArrow': {
+      path.moveTo(g.a.x, g.a.y)
+      path.bezierCurveTo(g.c1.x, g.c1.y, g.c2.x, g.c2.y, g.b.x, g.b.y)
+      const [l, r] = curveArrowHead(g, shape.width)
+      path.moveTo(l.x, l.y)
+      path.lineTo(g.b.x, g.b.y)
+      path.lineTo(r.x, r.y)
       break
     }
     case 'rect':
@@ -61,6 +102,16 @@ export function shapeOutline(g: ShapeGeometry, width = 0): Pt[] {
         out.push(r)
       }
       break
+    case 'curvedArrow': {
+      const n = 48
+      for (let i = 0; i < n; i++) sampleSeg(bezierPoint(g, i / n), bezierPoint(g, (i + 1) / n), out)
+      out.push(g.b)
+      const [l, r] = curveArrowHead(g, width)
+      sampleSeg(l, g.b, out)
+      sampleSeg(g.b, r, out)
+      out.push(r)
+      break
+    }
     case 'rect':
     case 'triangle':
       g.points.forEach((p, i) => sampleSeg(p, g.points[(i + 1) % g.points.length], out))
@@ -169,6 +220,8 @@ export function transformGeometry(g: ShapeGeometry, m: Affine): ShapeGeometry {
     case 'line':
     case 'arrow':
       return { ...g, a: applyAffine(m, g.a), b: applyAffine(m, g.b) }
+    case 'curvedArrow':
+      return { ...g, a: applyAffine(m, g.a), c1: applyAffine(m, g.c1), c2: applyAffine(m, g.c2), b: applyAffine(m, g.b) }
     case 'rect':
     case 'triangle':
       return { ...g, points: g.points.map((p) => applyAffine(m, p)) }

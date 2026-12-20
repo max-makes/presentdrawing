@@ -1,5 +1,6 @@
 // Zufallstest der Formen-Erkennung mit handgezeichnet wirkenden Strichen. Start: node dev/shape-random-test.ts
-import { recognizeShape, matchArrowHead, headPieces, type LinearGeometry } from '../src/canvas/shapeRecognize.ts'
+import { recognizeShape, matchArrowHead, shapeTargets, strokeTargets, type HeadTarget } from '../src/canvas/shapeRecognize.ts'
+import type { ShapeGeometry } from '../src/model/types.ts'
 
 type Pt = { x: number; y: number }
 let seed = 12345
@@ -15,7 +16,7 @@ function hand(way: Pt[], opts: { hold?: boolean } = {}): Pt[] {
     const q: Pt[] = [pts[0]]
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i], b = pts[i + 1]
-      const f = Math.min(0.3, r(6, 25) / (Math.hypot(b.x - a.x, b.y - a.y) || 1))
+      const f = Math.min(0.2, r(4, 15) / (Math.hypot(b.x - a.x, b.y - a.y) || 1))
       q.push({ x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f }, { x: a.x + (b.x - a.x) * (1 - f), y: a.y + (b.y - a.y) * (1 - f) })
     }
     q.push(pts[pts.length - 1])
@@ -53,73 +54,106 @@ function hand(way: Pt[], opts: { hold?: boolean } = {}): Pt[] {
   return out
 }
 
-function arrowParts() {
+type Bend = 'gerade' | 'Bogen' | 'S-Kurve'
+
+/** Pfeil-Bauteile: Schaft-Wegpunkte S (A … T), Spitze T, Widerhaken B1/B2 entlang der Endrichtung */
+function arrowParts(bend: Bend = 'gerade') {
   const A = { x: r(300, 1500), y: r(200, 800) }
-  const ang = r(0, 6.28)
+  const ang0 = r(0, 6.28)
   const L = r(150, 600)
-  const T = { x: A.x + Math.cos(ang) * L, y: A.y + Math.sin(ang) * L }
-  const H = L * r(0.15, 0.4)
+  const T = { x: A.x + Math.cos(ang0) * L, y: A.y + Math.sin(ang0) * L }
+  let S: Pt[] = [A, T]
+  let ang = ang0
+  if (bend !== 'gerade') {
+    const nx = -Math.sin(ang0), ny = Math.cos(ang0)
+    const o1 = L * r(0.2, 0.45) * (rnd() < 0.5 ? 1 : -1)
+    const o2 = bend === 'Bogen' ? o1 : -o1 * r(0.7, 1.1)
+    const c1 = { x: A.x + (T.x - A.x) / 3 + nx * o1, y: A.y + (T.y - A.y) / 3 + ny * o1 }
+    const c2 = { x: A.x + (T.x - A.x) * 2 / 3 + nx * o2, y: A.y + (T.y - A.y) * 2 / 3 + ny * o2 }
+    S = Array.from({ length: 17 }, (_, i) => {
+      const t = i / 16, u = 1 - t
+      return { x: u * u * u * A.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * T.x, y: u * u * u * A.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * T.y }
+    })
+    ang = Math.atan2(T.y - c2.y, T.x - c2.x)
+  }
+  const H = L * r(0.15, 0.35)
   const half = r(20, 45) * Math.PI / 180
   const B1 = { x: T.x - Math.cos(ang - half) * H * r(0.8, 1.2), y: T.y - Math.sin(ang - half) * H * r(0.8, 1.2) }
   const B2 = { x: T.x - Math.cos(ang + half) * H * r(0.8, 1.2), y: T.y - Math.sin(ang + half) * H * r(0.8, 1.2) }
-  return { A, T, B1, B2 }
+  return { A, T, B1, B2, S, R: [...S].reverse() }
 }
 
-const single: Record<string, (p: ReturnType<typeof arrowParts>) => Pt[][]> = {
-  'Schaft, Haken, zurück, Haken': ({ A, T, B1, B2 }) => [[A, T, B1, T, B2]],
-  'Schaft, Dreieck': ({ A, T, B1, B2 }) => [[A, T, B1, B2, T]],
-  'Schaft, Haken, Haken (Z)': ({ A, T, B1, B2 }) => [[A, T, B1, B2]],
-  'Spitze zuerst': ({ A, T, B1, B2 }) => [[B1, T, B2, T, A]],
-  'Schaft + ein Haken': ({ A, T, B1 }) => [[A, T, B1]],
-  'Haken, dann Schaft': ({ A, T, B1 }) => [[B1, T, A]],
+type Parts = ReturnType<typeof arrowParts>
+const single: Record<string, (p: Parts) => Pt[][]> = {
+  'Schaft, Haken, zurück, Haken': ({ S, T, B1, B2 }) => [[...S, B1, T, B2]],
+  'Schaft, Dreieck': ({ S, T, B1, B2 }) => [[...S, B1, B2, T]],
+  'Schaft, Haken, Haken (Z)': ({ S, B1, B2 }) => [[...S, B1, B2]],
+  'Spitze zuerst': ({ R, T, B1, B2 }) => [[B1, T, B2, ...R]],
+  'Schaft + ein Haken': ({ S, B1 }) => [[...S, B1]],
+  'Haken, dann Schaft': ({ R, B1 }) => [[B1, ...R]],
 }
-const multi: Record<string, (p: ReturnType<typeof arrowParts>) => Pt[][]> = {
-  'Linie + V': ({ A, T, B1, B2 }) => [[A, T], [B1, T, B2]],
-  'Linie + 2 Haken von der Spitze': ({ A, T, B1, B2 }) => [[A, T], [T, B1], [T, B2]],
-  'Linie + 2 Haken zur Spitze': ({ A, T, B1, B2 }) => [[A, T], [B1, T], [B2, T]],
-  'Linie + Haken + Haken (1 Zug Schaft+Haken)': ({ A, T, B1, B2 }) => [[A, T, B1], [T, B2]],
-  'Spitze zuerst, dann Linie': ({ A, T, B1, B2 }) => [[T, A], [B1, T, B2]],
+const multi: Record<string, (p: Parts) => Pt[][]> = {
+  'Linie + V': ({ S, T, B1, B2 }) => [S, [B1, T, B2]],
+  'Linie + 2 Haken von der Spitze': ({ S, T, B1, B2 }) => [S, [T, B1], [T, B2]],
+  'Linie + 2 Haken zur Spitze': ({ S, T, B1, B2 }) => [S, [B1, T], [B2, T]],
+  'Linie + Haken + Haken (1 Zug Schaft+Haken)': ({ S, T, B1, B2 }) => [[...S, B1], [T, B2]],
+  'Spitze zuerst, dann Linie': ({ R, T, B1, B2 }) => [R, [B1, T, B2]],
 }
 
-/** Wie die App: jeder Strich einzeln mit Halten / Formen-Werkzeug; Spitzen an vorhandene Linien */
+type El = { geometry?: ShapeGeometry; points?: Pt[] }
+
+/** Wie die App: jeder Strich einzeln mit Halten / Formen-Werkzeug; Spitzen an Linien, Pfeile und freie Striche */
 function run(strokes: Pt[][], hold: boolean): string {
-  const lines: LinearGeometry[] = []
+  const els: El[] = []
   for (const w of strokes) {
     const pts = hand(w, { hold })
-    const m = matchArrowHead(pts, lines)
-    if (m) {
-      lines[m.index] = m.geometry
+    const owners: number[] = []
+    const targets: HeadTarget[] = []
+    els.forEach((el, i) => {
+      for (const t of el.geometry ? shapeTargets(el.geometry) : strokeTargets(el.points!)) {
+        owners.push(i)
+        targets.push(t)
+      }
+    })
+    const m = matchArrowHead(pts, targets)
+    if (m !== null) {
+      els[owners[m]] = { geometry: targets[m].geometry }
       continue
     }
     const g = recognizeShape(pts)
-    if (g && (g.kind === 'line' || g.kind === 'arrow')) lines.push(g as LinearGeometry)
-    else return g ? g.kind : 'none'
+    els.push(g ? { geometry: g } : { points: pts })
   }
-  return lines.length === 1 ? lines[0].kind : `${lines.length} Linien`
+  return els.length === 1 ? els[0].geometry?.kind ?? 'Strich' : `${els.length} Elemente`
 }
 
 const N = 200
-for (const [name, f] of Object.entries({ ...single, ...multi })) {
-  let ok = 0
-  const fails: Record<string, number> = {}
-  for (let i = 0; i < N; i++) {
-    const res = run(f(arrowParts()), i % 2 === 0)
-    if (res === 'arrow') ok++
-    else fails[res] = (fails[res] ?? 0) + 1
+for (const bend of ['gerade', 'Bogen', 'S-Kurve'] as Bend[]) {
+  const want = bend === 'gerade' ? 'arrow' : 'curvedArrow'
+  for (const [name, f] of Object.entries({ ...single, ...multi })) {
+    let ok = 0
+    const fails: Record<string, number> = {}
+    for (let i = 0; i < N; i++) {
+      const res = run(f(arrowParts(bend)), i % 2 === 0)
+      if (res === want) ok++
+      else fails[res] = (fails[res] ?? 0) + 1
+    }
+    console.log(`${(bend + ': ' + name).padEnd(52)} ${String(ok).padStart(3)}/${N}`, JSON.stringify(fails))
   }
-  console.log(`${name.padEnd(45)} ${ok}/${N}`, JSON.stringify(fails))
 }
 
 // Negative: dürfen kein Pfeil werden
 const neg: Record<string, () => Pt[]> = {
   Kritzel: () => { const c = { x: 800, y: 500 }; return Array.from({ length: 8 }, () => ({ x: c.x + r(-150, 150), y: c.y + r(-150, 150) })) },
   'Haken (J)': () => { const c = { x: 800, y: 300 }; const R = r(40, 100); const L = r(150, 400); const w: Pt[] = [c, { x: c.x, y: c.y + L }]; for (let k = 1; k <= 8; k++) w.push({ x: c.x - R + R * Math.cos(k / 8 * Math.PI), y: c.y + L + R * Math.sin(k / 8 * Math.PI) }); return w },
-  Bogen: () => { const R = r(150, 400); return Array.from({ length: 10 }, (_, k) => ({ x: 800 + R * Math.cos(k / 9 * Math.PI * r(0.5, 1)), y: 500 + R * Math.sin(k / 9 * Math.PI * 0.8) })) },
+  'Bogen (zittrig)': () => { const R = r(150, 400); return Array.from({ length: 10 }, (_, k) => ({ x: 800 + R * Math.cos(k / 9 * Math.PI * r(0.5, 1)), y: 500 + R * Math.sin(k / 9 * Math.PI * 0.8) })) },
+  'Bogen (sauber)': () => { const R = r(150, 400), a = r(1, 3); return Array.from({ length: 16 }, (_, k) => ({ x: 800 + R * Math.cos(k / 15 * a), y: 500 + R * Math.sin(k / 15 * a) })) },
   Zickzack: () => Array.from({ length: 6 }, (_, k) => ({ x: 400 + k * r(60, 120), y: 500 + (k % 2) * r(60, 150) })),
   'S-Kurve': () => Array.from({ length: 12 }, (_, k) => ({ x: 500 + k * 40, y: 500 + 120 * Math.sin(k / 11 * 6.28) })),
+  Wellenlinie: () => Array.from({ length: 30 }, (_, k) => ({ x: 400 + k * 25, y: 500 + 60 * Math.sin(k / 29 * 6.28 * r(2, 3)) })),
   Häkchen: () => { const s = r(60, 200); return [{ x: 500, y: 500 }, { x: 500 + s * 0.4, y: 500 + s * 0.4 }, { x: 500 + s * 1.2, y: 500 - s * 0.6 }] },
   'Häkchen rückwärts': () => { const s = r(60, 200); return [{ x: 500 + s * 1.2, y: 500 - s * 0.6 }, { x: 500 + s * 0.4, y: 500 + s * 0.4 }, { x: 500, y: 500 }] },
   'L-Ecke': () => { const s = r(100, 400); return [{ x: 500, y: 300 }, { x: 500, y: 300 + s }, { x: 500 + s * r(0.3, 1), y: 300 + s }] },
+  'Spirale': () => Array.from({ length: 30 }, (_, k) => { const a = k / 29 * 4 * Math.PI, R = 30 + k * 8; return { x: 800 + R * Math.cos(a), y: 500 + R * Math.sin(a) } }),
 }
 for (const [name, f] of Object.entries(neg)) {
   let arrows = 0
@@ -128,9 +162,9 @@ for (const [name, f] of Object.entries(neg)) {
     const g = recognizeShape(hand(f(), { hold: i % 2 === 0 }))
     const k = g ? g.kind : 'none'
     kinds[k] = (kinds[k] ?? 0) + 1
-    if (k === 'arrow') arrows++
+    if (k === 'arrow' || k === 'curvedArrow') arrows++
   }
-  console.log(`NEG ${name.padEnd(41)} Pfeile: ${arrows}/${N}`, JSON.stringify(kinds))
+  console.log(`NEG ${name.padEnd(48)} Pfeile: ${arrows}/${N}`, JSON.stringify(kinds))
 }
 
 // Andere Formen dürfen nicht leiden
@@ -148,38 +182,4 @@ for (const [name, f] of Object.entries(other)) {
     kinds[k] = (kinds[k] ?? 0) + 1
   }
   console.log(`FORM ${name.padEnd(40)}`, JSON.stringify(kinds))
-}
-
-if (process.env.DBG) {
-  for (const [name, f] of Object.entries(single)) {
-    const reasons: Record<string, number> = {}
-    for (let i = 0; i < N; i++) {
-      ;(globalThis as any).__r = []
-      const g = recognizeShape(hand(f(arrowParts())[0], { hold: i % 2 === 0 }))
-      if (g?.kind === 'arrow') continue
-      const k = (g ? g.kind + ':' : '') + ((globalThis as any).__r as number[]).join('/')
-      reasons[k] = (reasons[k] ?? 0) + 1
-    }
-    console.log('DBG', name.padEnd(35), JSON.stringify(reasons))
-  }
-}
-
-if (process.env.DBG2) {
-  for (const [name, f] of Object.entries(multi)) {
-    const reasons: Record<string, number> = {}
-    for (let i = 0; i < N; i++) {
-      const lines: LinearGeometry[] = []
-      const strokes = f(arrowParts())
-      strokes.forEach((w, si) => {
-        const pts = hand(w, { hold: i % 2 === 0 })
-        const m = matchArrowHead(pts, lines)
-        if (m) { lines[m.index] = m.geometry; return }
-        const g = recognizeShape(pts)
-        if (g && (g.kind === 'line' || g.kind === 'arrow')) { lines.push(g as LinearGeometry); return }
-        const key = `s${si}:${g?.kind ?? 'none'} pieces=${headPieces(pts)?.length ?? '-'} lines=${lines.length}`
-        reasons[key] = (reasons[key] ?? 0) + 1
-      })
-    }
-    console.log('DBG2', name.padEnd(35), JSON.stringify(reasons))
-  }
 }

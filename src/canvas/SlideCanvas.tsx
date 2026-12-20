@@ -12,8 +12,8 @@ import {
   dragShapeHandle, frameCorners, frameOf, frameToSlide, hitElement, lassoSelect, shapeHandles, slideToFrame,
   transformFrame, type Frame,
 } from './selection'
-import { IDENTITY, similarity, transformElement, type Affine } from './shapeGeometry'
-import { matchArrowHead, recognizeShape, type LinearGeometry } from './shapeRecognize'
+import { IDENTITY, boundsOf, similarity, transformElement, type Affine } from './shapeGeometry'
+import { matchArrowHead, recognizeShape, shapeTargets, strokeTargets, type HeadTarget } from './shapeRecognize'
 import { drawLiveStroke } from './strokeRender'
 
 /** Abbildung Slide-Einheiten → CSS-Pixel: screen = slide * scale + offset */
@@ -588,17 +588,35 @@ export default function SlideCanvas({
   }
 
   /**
-   * Strich als Pfeilspitze an eine Linie (oder einen Pfeil) auf der aktiven Ebene ansetzen.
-   * Linie → wird zum Pfeil. Pfeil → der Strich wird von der vorhandenen Spitze aufgenommen.
+   * Strich als Pfeilspitze auf der aktiven Ebene ansetzen: an eine Linie (→ Pfeil), an einen
+   * geraden oder gebogenen freien Strich (→ Pfeil bzw. gebogener Pfeil) oder an die Spitze eines
+   * vorhandenen Pfeils (der Strich wird dort aufgenommen, der Pfeil bleibt unverändert).
    */
   const attachArrowHead = (points: Pt[]): Shape | null => {
-    const shapes = activeElements().filter(
-      (el): el is Shape => el.type === 'shape' && (el.geometry.kind === 'line' || el.geometry.kind === 'arrow'),
-    )
-    const m = matchArrowHead(points, shapes.map((el) => el.geometry as LinearGeometry))
-    if (!m) return null
-    const el = shapes[m.index]
-    return el.geometry.kind === 'arrow' ? el : { ...el, geometry: m.geometry }
+    // Nur Elemente mit einem Ende in der Nähe der Spitze prüfen
+    const hb = boundsOf(points)
+    const pad = Math.max(60, hb.maxX - hb.minX, hb.maxY - hb.minY)
+    const near = (p: Pt) => p.x >= hb.minX - pad && p.x <= hb.maxX + pad && p.y >= hb.minY - pad && p.y <= hb.maxY + pad
+    const owners: SlideElement[] = []
+    const targets: HeadTarget[] = []
+    for (const el of activeElements()) {
+      let ts: HeadTarget[]
+      if (el.type === 'shape') ts = shapeTargets(el.geometry)
+      else if (near(el.points[0]) || near(el.points[el.points.length - 1])) ts = strokeTargets(el.points)
+      else continue
+      for (const t of ts) {
+        if (!near(t.end)) continue
+        owners.push(el)
+        targets.push(t)
+      }
+    }
+    const i = matchArrowHead(points, targets)
+    if (i === null) return null
+    const el = owners[i]
+    const geometry = targets[i].geometry
+    if (el.type === 'shape') return el.geometry === geometry ? el : { ...el, geometry }
+    // Freier Strich wird zur Form – gleiche id, Farbe, Breite und Werkzeug
+    return { id: el.id, type: 'shape', tool: el.tool, color: el.color, width: el.width, opacity: el.opacity, geometry }
   }
 
   const invalidate = (base = true, live = true) => {

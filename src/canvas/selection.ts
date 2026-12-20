@@ -1,6 +1,6 @@
 import type { Pt, Shape, SlideElement } from '../model/types'
 import { hits } from './erase'
-import { applyAffine, boundsOf, elementBounds, elementPoints, type Affine } from './shapeGeometry'
+import { applyAffine, bezierPoint, boundsOf, elementBounds, elementPoints, type Affine } from './shapeGeometry'
 
 /**
  * Auswahl (Lasso und Griffe). Der Auswahlrahmen ist ein evtl. gedrehtes Rechteck in Slide-Einheiten.
@@ -105,6 +105,9 @@ export function shapeHandles(shape: Shape): Pt[] {
     case 'line':
     case 'arrow':
       return [g.a, g.b]
+    case 'curvedArrow':
+      // Enden und zwei Griffe auf der Kurve (bei 1/3 und 2/3), mit denen man die Biegung zieht
+      return [g.a, bezierPoint(g, 1 / 3), bezierPoint(g, 2 / 3), g.b]
     case 'rect':
     case 'triangle':
       return g.points
@@ -122,6 +125,20 @@ const unit = (a: Pt): Pt => {
   return { x: a.x / l, y: a.y / l }
 }
 
+/** Ähnlichkeitsabbildung, die a0 → a1 und b0 → b1 abbildet (Verschieben, Drehen, Skalieren) */
+function twoPointSimilarity(a0: Pt, b0: Pt, a1: Pt, b1: Pt) {
+  const d0 = sub(b0, a0)
+  const d1 = sub(b1, a1)
+  const l2 = dot(d0, d0) || 1
+  // komplexe Division d1 / d0
+  const kr = (d1.x * d0.x + d1.y * d0.y) / l2
+  const ki = (d1.y * d0.x - d1.x * d0.y) / l2
+  return (q: Pt): Pt => {
+    const v = sub(q, a0)
+    return { x: a1.x + kr * v.x - ki * v.y, y: a1.y + ki * v.x + kr * v.y }
+  }
+}
+
 /** Griff index der Form an die Stelle p ziehen. Rechtecke bleiben rechtwinklig, Ellipsen symmetrisch. */
 export function dragShapeHandle(shape: Shape, index: number, p: Pt): Shape {
   const g = shape.geometry
@@ -129,6 +146,23 @@ export function dragShapeHandle(shape: Shape, index: number, p: Pt): Shape {
     case 'line':
     case 'arrow':
       return { ...shape, geometry: index === 0 ? { ...g, a: p } : { ...g, b: p } }
+    case 'curvedArrow': {
+      if (index === 0 || index === 3) {
+        // Ende verschieben: Kurve dreht und streckt sich mit, das andere Ende bleibt fest
+        const a = index === 0 ? p : g.a
+        const b = index === 3 ? p : g.b
+        const map = twoPointSimilarity(g.a, g.b, a, b)
+        return { ...shape, geometry: { ...g, a, b, c1: map(g.c1), c2: map(g.c2) } }
+      }
+      // Griff auf der Kurve: Kontrollpunkte so wählen, dass die Kurve durch beide Griffe läuft
+      const q1 = index === 1 ? p : bezierPoint(g, 1 / 3)
+      const q2 = index === 2 ? p : bezierPoint(g, 2 / 3)
+      const r1 = { x: 27 * q1.x - 8 * g.a.x - g.b.x, y: 27 * q1.y - 8 * g.a.y - g.b.y }
+      const r2 = { x: 27 * q2.x - g.a.x - 8 * g.b.x, y: 27 * q2.y - g.a.y - 8 * g.b.y }
+      const c1 = { x: (2 * r1.x - r2.x) / 18, y: (2 * r1.y - r2.y) / 18 }
+      const c2 = { x: (2 * r2.x - r1.x) / 18, y: (2 * r2.y - r1.y) / 18 }
+      return { ...shape, geometry: { ...g, c1, c2 } }
+    }
     case 'triangle':
       return { ...shape, geometry: { ...g, points: g.points.map((q, i) => (i === index ? p : q)) } }
     case 'rect': {
