@@ -1,6 +1,6 @@
 # Datenmodell
 
-Stand: Meilenstein 7. Dieses Dokument wird in die native App (Phase 2) übernommen und mit jedem Meilenstein aktualisiert.
+Stand: Meilenstein 8. Dieses Dokument wird in die native App (Phase 2) übernommen und mit jedem Meilenstein aktualisiert.
 Quelle im Code: [`src/model/types.ts`](../src/model/types.ts).
 
 ## Koordinatensystem
@@ -331,3 +331,88 @@ Unsichtbarer PDF-Text nutzt die Standardschrift Helvetica (WinAnsi): Umlaute und
 - Zoomen/Verschieben: Die Basis wird als Zwischenbild skaliert und erst nach der Geste scharf neu gezeichnet.
 - Gemessen am PC (Chrome, iPad-Auflösung 2732 × 2048), Slide mit 200 gemischten Strichen: neu zeichnen ca. 30–70 ms (Bleistift ist am teuersten), eine geänderte Slide speichern ca. 25 ms, Präsentation mit 20 × 200 Strichen laden ca. 200 ms.
 - Testdaten: Einstellungen → „Testpräsentation 20 × 200 Striche anlegen“.
+
+## KI-Funktionen
+
+Vier Funktionen über Claude (Anthropic Messages API) mit dem eigenen API-Schlüssel. Code: `src/ai/` – eine Datei je Funktion, Systemprompts als eigene Dateien unter `src/ai/prompts/`.
+
+### Einstellungen
+
+- **API-Schlüssel** (verdeckt angezeigt, „Zeigen“ zum Prüfen) und **Modell-ID** (Standard `claude-sonnet-5-5`, frei änderbar). Beides nur lokal: IndexedDB, Tabelle `meta` (`aiApiKey`, `aiModel`). **Nicht** im Backup, nicht im Code oder Repository.
+- **Verbindung testen**: fragt das Modell bei Anthropic ab (`GET /v1/models/{id}`, kostet keine Tokens) und meldet Erfolg mit Modellname oder einen verständlichen Fehler.
+- **Mit Finger zeichnen** (Standard aus, `localStorage`): ein einzelner Finger zeichnet wie der Stift. Kommt ein zweiter Finger dazu, wird der Strich verworfen und es wird gezoomt (bzw. Rückgängig per Zwei-Finger-Tippen). Ein Finger auf einer Auswahl verschiebt sie weiterhin.
+- Zustimmung: `meta.aiConsent` = Liste der Funktionen, für die „Zulassen“ gewählt wurde.
+
+### Ablauf (alle Funktionen)
+
+1. Ohne Schlüssel: Hinweis auf die Einstellungen.
+2. Beim ersten Aufruf je Funktion: Hinweis, welche Daten an Anthropic gehen – „Zulassen“ / „Abbrechen“.
+3. Ladeanzeige mit **Abbrechen** (bricht die Anfrage ab).
+4. Antwort wird gegen das JSON-Schema geprüft. Ungültig → Fehlermeldung, nichts ändert sich.
+5. **Vorschau** – erst **Übernehmen** ändert die Präsentation, als **ein** Rückgängig-Schritt.
+6. Kurz eingeblendet: verbrauchte Tokens (Eingabe / Ausgabe).
+
+Fehlermeldungen: kein Schlüssel, offline / keine Verbindung, Schlüssel ungültig (401), keine Berechtigung (403), Modell nicht gefunden (404), Limit erreicht (429), Guthaben aufgebraucht, überlastet (529), Serverfehler, Zeitüberschreitung (3 min), ungültige Antwort, Anfrage abgelehnt.
+
+### Anfrage
+
+- Offizielles SDK `@anthropic-ai/sdk` (Apache 2.0), direkt aus dem Browser (`dangerouslyAllowBrowser` setzt `anthropic-dangerous-direct-browser-access: true`). Das SDK wird erst beim ersten KI-Aufruf geladen. Bis zu 2 automatische Wiederholungen bei 429/5xx.
+- Ein Werkzeug je Funktion mit festem Schema, `strict: true`, `tool_choice: auto` (neue Modelle lehnen erzwungene Werkzeugwahl ab; der Prompt verlangt den Werkzeugaufruf). `max_tokens` 16 000.
+- Bei Modellen mit serverseitigem Ausweichmodell (Sonnet 5.5, Opus 5/5.5, Fable 5.1/5.2) ist `fallbacks: "default"` eingeschaltet (Beta `server-side-fallback-2026-07-01`): Lehnt das Modell aus Sicherheitsgründen ab, antwortet ein anderes. Lehnen alle ab → Meldung „abgelehnt“.
+- Bilder: PNG, base64.
+
+### Gliederung erzeugen
+
+Auslöser: Bibliothek „Gliederung mit KI“ oder Editor → KI-Menü. Formular: Thema, Stichworte (optional), Zielgruppe (optional), Anzahl Slides 3–20 (Zielgruppe und Anzahl werden gemerkt).
+
+```json
+{ "titel": "Der Wasserkreislauf", "slides": [ { "titel": "Verdunstung" } ] }
+```
+
+Schema: `slides` 1–40 Einträge, Titel höchstens 200 Zeichen. Vorschau: Titel bearbeiten oder entfernen; im Editor wählbar **An diese Präsentation anhängen** (am Ende; besteht sie nur aus einer leeren Slide, wird diese ersetzt) oder **Neue Präsentation**. Jede neue Slide: Titel-Textbox auf der obersten bearbeitbaren Ebene („Zeichnung“), x 120, y 80, Breite 1680, Größe 72, fett, `#1d1d1f`, links; Rest leer, Hintergrund wie die aktuelle Slide.
+
+### Text aus Handschrift
+
+Auslöser: Lasso-Auswahl → „In Text umwandeln“. Gesendet: nur ein Bild der ausgewählten Striche und Formen (weißer Grund, 24 Einheiten Rand, lange Kante höchstens 1200 px).
+
+```json
+{ "text": "Erste Zeile\nZweite Zeile" }
+```
+
+Ergebnis: Textbox an der linken oberen Ecke der Striche. Schriftgröße aus der Schreibhöhe: Höhe ÷ (Zeilen × 1,25 − 0,25), auf 16–240 begrenzt. Breite = Breite der Striche, mindestens so breit wie die längste Zeile. Farbe = häufigste Strichfarbe. Ersetzt alle gezeichneten Elemente der Auswahl (Textboxen und Bilder in der Auswahl bleiben). Der Text ist in der Vorschau noch korrigierbar. Leerer Text → Meldung „keine Schrift erkannt“.
+
+### Ideen für diese Slide (Gestaltungsideen)
+
+Auslöser: Editor → KI-Menü „Ideen für diese Slide“. Gesendet: Bild der Slide (1280 px breit), Texte der sichtbaren Textboxen, Titel der Präsentation, Slide-Nummer.
+
+```json
+{ "vorschlaege": [ {
+  "name": "Klare Dreiteilung",
+  "layout": "Titel oben, darunter drei Spalten …",
+  "zeichenideen": ["Sonne", "Wolke"],
+  "rahmen": [ { "beschriftung": "Titel", "x": 80, "y": 60, "breite": 1760, "hoehe": 160 } ]
+} ] }
+```
+
+Genau 3 Vorschläge; je 1–8 Zeichenideen und 1–8 Rahmen (Slide-Einheiten). Die Vorschau zeigt jeden Vorschlag mit Miniatur der Rahmen. Der gewählte erscheint als **Hilfsrahmen**: gestrichelte, violette Rechtecke mit Beschriftung, auf die Slide begrenzt.
+
+**Hilfsrahmen gehören nicht zur Slide:** Sie stehen nicht im Datenmodell, nicht im Verlauf (kein Rückgängig-Schritt), nicht im Backup, nicht im Präsentieren und nicht im Export. Sie gelten für die Slide, für die sie erzeugt wurden, bis zum Schließen der Präsentation. KI-Menü: **Hilfsrahmen ausblenden / einblenden**, **Hilfsrahmen entfernen**.
+
+### Skizze verbessern
+
+Auslöser: Lasso-Auswahl → „Mit KI verbessern“. Gesendet: Bild der Auswahl (wie oben) und vereinfachte Strichdaten als Text: je Element Nummer, Art (Strich bzw. Formart), Farbe, Stärke, Punkte gerundet auf ganze Einheiten und ausgedünnt (Ramer-Douglas-Peucker, Toleranz 30 % der Stärke, mindestens 1,5; höchstens 120 Punkte); Formen über ihren Umriss.
+
+```json
+{ "elemente": [ { "art": "rechteck", "quelle": 1, "punkte": [ { "x": 300, "y": 200 }, … ] } ] }
+```
+
+| `art` | Punkte | wird zu |
+| --- | --- | --- |
+| `strich` | Verlauf (≥ 2) | Strich: Catmull-Rom-geglättet, Punktabstand ≈ 4, Druck 0,5 |
+| `linie`, `pfeil` | Anfang, Ende | Form `line` / `arrow` |
+| `bogenpfeil` | Anfang, Kontrollpunkt 1, 2, Ende | Form `curvedArrow` |
+| `rechteck` | 4 Ecken | Form `rect` |
+| `dreieck` | 3 Ecken | Form `triangle` |
+| `ellipse` | Mittelpunkt, Ende 1. Halbachse, Ende 2. Halbachse | Form `ellipse` (Drehung aus der 1. Halbachse) |
+
+`quelle` (1-basiert) bestimmt Werkzeug, Farbe, Stärke und Deckkraft. Falsche Punktzahl → ungültige Antwort. Vorschau: vorher / nachher im gleichen Ausschnitt. Übernehmen ersetzt die gezeichneten Elemente der Auswahl an der Stelle des untersten; die neuen Elemente sind danach ausgewählt und normal bearbeitbar.

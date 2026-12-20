@@ -3,6 +3,7 @@ import EditorScreen from './editor/Editor'
 import Library from './library/Library'
 import { requestPersistentStorage } from './storage/db'
 import { DialogHost } from './ui/dialog'
+import { AiHost } from './ai/AiHost'
 import UpdatePrompt from './UpdatePrompt'
 
 type Route = { screen: 'library' } | { screen: 'editor'; id: string }
@@ -30,8 +31,14 @@ export default function App() {
       {route.screen === 'library' ? (
         <Library onOpen={(id) => setRoute({ screen: 'editor', id })} />
       ) : (
-        <EditorScreen id={route.id} onBack={() => setRoute({ screen: 'library' })} />
+        <EditorScreen
+          key={route.id}
+          id={route.id}
+          onBack={() => setRoute({ screen: 'library' })}
+          onOpen={(id) => setRoute({ screen: 'editor', id })}
+        />
       )}
+      <AiHost />
       <DialogHost />
       <UpdatePrompt />
     </>

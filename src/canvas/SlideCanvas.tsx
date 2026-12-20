@@ -9,7 +9,8 @@ import { TEXT_FONT_FAMILY, TEXT_LINE_HEIGHT } from '../render/textLayout'
 import { ensureSlideImages, slideImagesReady } from '../storage/images'
 import type { ActiveTool, TextToolSettings } from '../editor/tools'
 import { MARKER_OPACITY } from '../editor/tools'
-import { DuplicateIcon, TrashIcon } from '../editor/icons'
+import { DuplicateIcon, SparkleIcon, TextFromInkIcon, TrashIcon } from '../editor/icons'
+import type { Guide } from '../ai/guides'
 import { erasePartial, eraseWholeStrokes } from './erase'
 import {
   dragShapeHandle, frameCorners, frameOf, frameToSlide, hitElement, lassoSelect, shapeHandles, slideToFrame,
@@ -18,6 +19,7 @@ import {
 import { IDENTITY, boundsOf, boxContains, similarity, transformElement, type Affine } from './shapeGeometry'
 import { matchArrowHead, recognizeShape, shapeTargets, strokeTargets, type HeadTarget } from './shapeRecognize'
 import { drawLiveStroke } from './strokeRender'
+import { getFingerDraw } from '../storage/prefs'
 
 /** Abbildung Slide-Einheiten → CSS-Pixel: screen = slide * scale + offset */
 interface View {
@@ -49,6 +51,10 @@ interface Props {
   onRedo(): void
   /** Wird erhöht, um die Slide neu einzupassen. */
   fitRequest: number
+  /** Gestrichelte Hilfsrahmen (Gestaltungsideen) – nur Anzeige, nicht Teil der Slide */
+  guides: Guide[] | null
+  /** KI-Aktion für die Lasso-Auswahl (nur gezeichnete Elemente) */
+  onAiSelection(action: 'improve' | 'text', elements: SlideElement[]): void
 }
 
 interface TouchInfo {
@@ -167,6 +173,8 @@ interface MenuPos {
   count: number
   /** Auswahl enthält etwas Umfärbbares (nicht nur Bilder) */
   colorable: boolean
+  /** Auswahl enthält Striche oder Formen (KI-Aktionen) */
+  drawable: boolean
 }
 
 /** Was zuletzt auf die Basis-Ebene gezeichnet wurde – für schnelles Nachzeichnen. */
@@ -192,6 +200,8 @@ export default function SlideCanvas({
   onUndo,
   onRedo,
   fitRequest,
+  guides,
+  onAiSelection,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const baseRef = useRef<HTMLCanvasElement>(null)
@@ -211,7 +221,8 @@ export default function SlideCanvas({
     activeLayerId,
     layerBlocked,
     tool,
-    callbacks: { onElementAdd, onLayerReplace, onLayerUpdate, onTextStyle, onHint, onUndo, onRedo },
+    callbacks: { onElementAdd, onLayerReplace, onLayerUpdate, onTextStyle, onHint, onUndo, onRedo, onAiSelection },
+    guides,
     /** Textbox in Bearbeitung */
     editing: null as TextEdit | null,
     /** Stift-/Mausdruck im Text-Werkzeug (Antippen erkennen) */
@@ -259,7 +270,7 @@ export default function SlideCanvas({
   s.activeLayerId = activeLayerId
   s.layerBlocked = layerBlocked
   s.tool = tool
-  s.callbacks = { onElementAdd, onLayerReplace, onLayerUpdate, onTextStyle, onHint, onUndo, onRedo }
+  s.callbacks = { onElementAdd, onLayerReplace, onLayerUpdate, onTextStyle, onHint, onUndo, onRedo, onAiSelection }
 
   const activeElements = () => s.slide.layers.find((l) => l.id === s.activeLayerId)?.elements ?? []
 
@@ -426,6 +437,7 @@ export default function SlideCanvas({
     }
     ctx.restore()
 
+    drawGuides(ctx)
     if (s.lassoing && s.points.length > 1) drawLasso(ctx)
     drawSelection(ctx)
     updateMenu()
@@ -446,6 +458,37 @@ export default function SlideCanvas({
   }
 
   const px = (n: number) => n / s.view.scale
+
+  /** Hilfsrahmen der Gestaltungsideen: gestrichelt, mit Beschriftung oben links */
+  const drawGuides = (ctx: CanvasRenderingContext2D) => {
+    const list = s.guides
+    if (!list?.length) return
+    ctx.save()
+    ctx.lineWidth = px(1.5)
+    ctx.setLineDash([px(8), px(6)])
+    ctx.strokeStyle = 'rgba(124, 58, 237, 0.85)'
+    ctx.fillStyle = 'rgba(124, 58, 237, 0.05)'
+    const fontPx = 13
+    ctx.font = `600 ${px(fontPx)}px system-ui, -apple-system, sans-serif`
+    ctx.textBaseline = 'top'
+    for (const g of list) {
+      ctx.fillRect(g.x, g.y, g.width, g.height)
+      ctx.strokeRect(g.x, g.y, g.width, g.height)
+      const pad = px(6)
+      const maxW = Math.max(g.width - 2 * pad, px(40))
+      let label = g.label
+      while (label.length > 1 && ctx.measureText(label).width > maxW) label = label.slice(0, -2) + '…'
+      const w = ctx.measureText(label).width
+      ctx.save()
+      ctx.setLineDash([])
+      ctx.fillStyle = 'rgba(124, 58, 237, 0.9)'
+      ctx.fillRect(g.x, g.y, w + 2 * pad, px(fontPx + 8))
+      ctx.fillStyle = '#fff'
+      ctx.fillText(label, g.x + pad, g.y + px(4))
+      ctx.restore()
+    }
+    ctx.restore()
+  }
 
   const drawLasso = (ctx: CanvasRenderingContext2D) => {
     ctx.save()
@@ -535,17 +578,19 @@ export default function SlideCanvas({
       const xs = pts.map((p) => p.x * s.view.scale + s.view.x)
       const ys = pts.map((p) => p.y * s.view.scale + s.view.y)
       const cx = (Math.min(...xs) + Math.max(...xs)) / 2
-      let y = Math.min(...ys) - ROTATE_OFFSET - 64
+      const drawable = selectedElements().some(isDrawn)
+      let y = Math.min(...ys) - ROTATE_OFFSET - (drawable ? 112 : 64)
       if (y < 8) y = Math.max(...ys) + 16
       next = {
         x: Math.round(Math.max(120, Math.min(s.size.w - 120, cx))),
-        y: Math.round(Math.max(8, Math.min(s.size.h - 60, y))),
+        y: Math.round(Math.max(8, Math.min(s.size.h - (drawable ? 108 : 60), y))),
         count: s.sel!.ids.size,
         colorable: selectedElements().some((e) => e.type !== 'image'),
+        drawable,
       }
     }
     const cur = s.menu
-    if (next?.x === cur?.x && next?.y === cur?.y && next?.count === cur?.count && next?.colorable === cur?.colorable) return
+    if (next?.x === cur?.x && next?.y === cur?.y && next?.count === cur?.count && next?.colorable === cur?.colorable && next?.drawable === cur?.drawable) return
     s.menu = next
     setMenu(next)
   }
@@ -886,6 +931,11 @@ export default function SlideCanvas({
     }
   }, [])
 
+  useEffect(() => {
+    s.guides = guides
+    invalidate(false, true)
+  }, [guides])
+
   // Auswahl von außen (eingefügtes Bild)
   useEffect(() => {
     if (selectRequest) setSelection(selectRequest.ids)
@@ -968,6 +1018,18 @@ export default function SlideCanvas({
     }
 
     const isDrawingPointer = (e: PointerEvent) => e.pointerType === 'pen' || e.pointerType === 'mouse'
+
+    /**
+     * Einstellung „Mit Finger zeichnen“: ein einzelner Finger zeichnet wie der Stift. Kommt ein zweiter
+     * Finger dazu, wird der Strich verworfen und es wird gezoomt (bzw. Rückgängig per Tippen).
+     */
+    let fingerPen: { id: number; startX: number; startY: number; x: number; y: number; time: number } | null = null
+    const fingerDraws = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch' || !getFingerDraw() || s.penId !== -1 || s.touches.size > 0) return false
+      // Finger auf der Auswahl verschieben sie weiterhin
+      if (s.sel && grabAt(toSlide(e.clientX, e.clientY), true)) return false
+      return true
+    }
 
     const activeTouches = () => [...s.touches.values()].filter((t) => !t.ignored)
 
@@ -1116,7 +1178,20 @@ export default function SlideCanvas({
     }
 
     const onPointerDown = (e: PointerEvent) => {
-      if (isDrawingPointer(e)) {
+      // Zweiter Finger während eines Finger-Strichs: Strich verwerfen, als Zwei-Finger-Geste weiter
+      if (e.pointerType === 'touch' && fingerPen && s.penId === fingerPen.id) {
+        const fp = fingerPen
+        fingerPen = null
+        finishStroke(true)
+        s.touches.set(fp.id, { x: fp.x, y: fp.y, startX: fp.startX, startY: fp.startY, ignored: false })
+        s.tap = { startTime: fp.time, maxFingers: 1, moved: Math.hypot(fp.x - fp.startX, fp.y - fp.startY) > TAP_MAX_MOVE }
+      }
+      const finger = fingerDraws(e)
+      if (finger) {
+        const pos = local(e)
+        fingerPen = { id: e.pointerId, startX: pos.x, startY: pos.y, x: pos.x, y: pos.y, time: e.timeStamp }
+      }
+      if (isDrawingPointer(e) || finger) {
         if (e.pointerType === 'mouse' && e.button !== 0) return
         if (s.penId !== -1) return
         e.preventDefault()
@@ -1193,6 +1268,11 @@ export default function SlideCanvas({
     }
 
     const onPointerMove = (e: PointerEvent) => {
+      if (fingerPen && e.pointerId === fingerPen.id) {
+        const pos = local(e)
+        fingerPen.x = pos.x
+        fingerPen.y = pos.y
+      }
       if (e.pointerId === s.penId) {
         if (s.manip) {
           updateManip(toSlide(e.clientX, e.clientY))
@@ -1326,6 +1406,7 @@ export default function SlideCanvas({
         if (!cancelled && Math.hypot(e.clientX - td.x, e.clientY - td.y) <= TAP_MAX_MOVE) textTap(toSlide(e.clientX, e.clientY))
         return
       }
+      if (fingerPen && e.pointerId === fingerPen.id) fingerPen = null
       if (e.pointerId === s.penId) {
         finishStroke(cancelled)
         return
@@ -1485,6 +1566,18 @@ export default function SlideCanvas({
               <span>Löschen</span>
             </button>
           </div>
+          {menu.drawable && (
+            <div className="selection-menu-row">
+              <button className="menu-btn" onClick={() => s.callbacks.onAiSelection('improve', selectedElements())}>
+                <SparkleIcon />
+                <span>Mit KI verbessern</span>
+              </button>
+              <button className="menu-btn" onClick={() => s.callbacks.onAiSelection('text', selectedElements())}>
+                <TextFromInkIcon />
+                <span>In Text umwandeln</span>
+              </button>
+            </div>
+          )}
           {colorsOpen && (
             <div className="selection-colors">
               {colors.map((c) => (

@@ -2,15 +2,22 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import SlideCanvas from '../canvas/SlideCanvas'
 import { defaultActiveLayer } from '../model/factory'
 import { PresentationStore } from '../model/presentationStore'
-import { SLIDE_HEIGHT, SLIDE_WIDTH, newId, type Background, type ImageElement, type Presentation } from '../model/types'
+import { SLIDE_HEIGHT, SLIDE_WIDTH, newId, type Background, type DrawnElement, type ImageElement, type Presentation, type SlideElement, type TextBox } from '../model/types'
 import { AutoSaver, type SaveStatus } from '../storage/autosave'
-import { loadPresentation } from '../storage/db'
+import { loadPresentation, savePresentation } from '../storage/db'
+import { DesignIdeasDialog, HandwritingPreview, OutlineDialog, SketchPreview } from '../ai/AiDialogs'
+import { runAi } from '../ai/AiHost'
+import { generateDesignIdeas, ideaGuides, type DesignIdea } from '../ai/designIdeas'
+import type { SlideGuides } from '../ai/guides'
+import { recognizeHandwriting } from '../ai/handwriting'
+import { improveSketch } from '../ai/improveSketch'
+import { createOutlinePresentation, outlineSlides } from '../ai/outline'
 import { ImageFormatError, releaseBitmaps, storeImageFile } from '../storage/images'
 import { alertDialog } from '../ui/dialog'
 import ExportDialog from '../export/ExportDialog'
 import Presenter from '../present/Presenter'
 import {
-  BackIcon, BackgroundIcon, ExportIcon, FitIcon, ImageIcon, LayersIcon, PlayIcon, RedoIcon, SidebarIcon, UndoIcon,
+  BackIcon, BackgroundIcon, ExportIcon, FitIcon, ImageIcon, LayersIcon, PlayIcon, RedoIcon, SidebarIcon, SparkleIcon, UndoIcon,
 } from './icons'
 import LayerPanel from './LayerPanel'
 import SlideSidebar from './SlideSidebar'
@@ -21,7 +28,7 @@ const SIDEBAR_KEY = 'presentdrawing.sidebarOpen.v1'
 const LAYERS_KEY = 'presentdrawing.layersOpen.v1'
 
 /** Lädt eine Präsentation und öffnet den Editor. */
-export default function EditorScreen({ id, onBack }: { id: string; onBack(): void }) {
+export default function EditorScreen({ id, onBack, onOpen }: { id: string; onBack(): void; onOpen(id: string): void }) {
   const [doc, setDoc] = useState<Presentation | null>(null)
 
   useEffect(() => {
@@ -45,10 +52,17 @@ export default function EditorScreen({ id, onBack }: { id: string; onBack(): voi
   }, [id])
 
   if (!doc) return <div className="loading">Lädt …</div>
-  return <Editor key={doc.id} initial={doc} onBack={onBack} />
+  return <Editor key={doc.id} initial={doc} onBack={onBack} onOpen={onOpen} />
 }
 
-function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) {
+/** Offene Vorschau einer KI-Funktion (ändert erst mit „Übernehmen“ etwas) */
+type AiPreview =
+  | { kind: 'outline' }
+  | { kind: 'handwriting'; slideId: string; layerId: string; box: TextBox; replaces: string[] }
+  | { kind: 'sketch'; slideId: string; layerId: string; before: SlideElement[]; after: DrawnElement[]; replaces: string[] }
+  | { kind: 'design'; slideId: string; ideas: DesignIdea[] }
+
+function Editor({ initial, onBack, onOpen }: { initial: Presentation; onBack(): void; onOpen(id: string): void }) {
   const [store] = useState(() => new PresentationStore(initial))
   const [saver] = useState(() => new AutoSaver(initial))
   const { doc, currentSlideId, canUndo, canRedo } = useSyncExternalStore(store.subscribe, store.getState)
@@ -69,6 +83,11 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
   /** Präsentation läuft ab dieser Slide (Index) */
   const [presenting, setPresenting] = useState<number | null>(null)
   const [exportOpen, setExportOpen] = useState(false)
+  const [aiOpen, setAiOpen] = useState(false)
+  const [aiPreview, setAiPreview] = useState<AiPreview | null>(null)
+  /** Hilfsrahmen der Gestaltungsideen je Slide (nur diese Sitzung, nicht Teil der Präsentation) */
+  const [guides, setGuides] = useState<Record<string, SlideGuides>>({})
+  const [guidesVisible, setGuidesVisible] = useState(true)
 
   const slide = doc.slides.find((s) => s.id === currentSlideId) ?? doc.slides[0]
   const layer = slide.layers.find((l) => l.id === activeLayers[slide.id]) ?? defaultActiveLayer(slide)
@@ -158,6 +177,97 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
   }
 
   const slideIndex = doc.slides.indexOf(slide)
+  const slideGuides = guides[slide.id]
+
+  // ---------- KI ----------
+
+  /** Lasso-Auswahl: „Mit KI verbessern“ bzw. „In Text umwandeln“ */
+  const aiSelection = async (action: 'improve' | 'text', elements: SlideElement[]) => {
+    const slideId = slide.id
+    const layerId = layer.id
+    if (action === 'text') {
+      const r = await runAi('handwriting', 'Handschrift wird gelesen', (signal) => recognizeHandwriting(elements, signal))
+      if (r) setAiPreview({ kind: 'handwriting', slideId, layerId, box: r.box, replaces: r.replaces })
+    } else {
+      const r = await runAi('sketch', 'Skizze wird verbessert', (signal) => improveSketch(elements, signal))
+      if (r) setAiPreview({ kind: 'sketch', slideId, layerId, before: elements.filter((e) => r.replaces.includes(e.id)), after: r.elements, replaces: r.replaces })
+    }
+  }
+
+  const designIdeas = async () => {
+    setAiOpen(false)
+    const target = slide
+    const r = await runAi('design', 'Ideen für diese Slide', (signal) => generateDesignIdeas(target, doc.title, slideIndex + 1, signal))
+    if (r) setAiPreview({ kind: 'design', slideId: target.id, ideas: r })
+  }
+
+  const replaceWithAi = (slideId: string, layerId: string, replaces: string[], add: SlideElement[]) => {
+    store.replaceElements(slideId, layerId, replaces, add)
+    if (store.getState().currentSlideId === slideId) setSelectRequest({ ids: add.map((e) => e.id), token: Date.now() })
+  }
+
+  const aiDialog = (() => {
+    const p = aiPreview
+    if (!p) return null
+    const close = () => setAiPreview(null)
+    switch (p.kind) {
+      case 'outline':
+        return (
+          <OutlineDialog
+            canAppend
+            defaultTopic={doc.title === 'Neue Präsentation' ? '' : doc.title}
+            onClose={close}
+            onApply={async (outline, target) => {
+              close()
+              const titles = outline.slides.map((s) => s.titel)
+              if (target === 'append') {
+                store.appendSlides(outlineSlides(titles, slide.background))
+                return
+              }
+              const p2 = createOutlinePresentation(outline.titel || 'Neue Präsentation', titles)
+              await savePresentation(p2)
+              await saver.flush().catch(() => {})
+              onOpen(p2.id)
+            }}
+          />
+        )
+      case 'handwriting':
+        return (
+          <HandwritingPreview
+            text={p.box.text}
+            onClose={close}
+            onApply={(text) => {
+              close()
+              replaceWithAi(p.slideId, p.layerId, p.replaces, [{ ...p.box, text }])
+            }}
+          />
+        )
+      case 'sketch':
+        return (
+          <SketchPreview
+            before={p.before}
+            after={p.after}
+            onClose={close}
+            onApply={() => {
+              close()
+              replaceWithAi(p.slideId, p.layerId, p.replaces, p.after)
+            }}
+          />
+        )
+      case 'design':
+        return (
+          <DesignIdeasDialog
+            ideas={p.ideas}
+            onClose={close}
+            onApply={(idea) => {
+              close()
+              setGuides((g) => ({ ...g, [p.slideId]: { slideId: p.slideId, name: idea.name, guides: ideaGuides(idea) } }))
+              setGuidesVisible(true)
+            }}
+          />
+        )
+    }
+  })()
 
   return (
     <div className="editor">
@@ -248,6 +358,48 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
               </Popover>
             )}
           </div>
+          <div className="popover-anchor">
+            <button
+              className={`icon-btn ${aiOpen ? 'toggled' : ''}`}
+              onClick={() => setAiOpen((o) => !o)}
+              aria-label="KI-Menü"
+              aria-expanded={aiOpen}
+              title="KI"
+            >
+              <SparkleIcon />
+            </button>
+            {aiOpen && (
+              <Popover onClose={() => setAiOpen(false)} className="menu-popover ai-menu">
+                <button className="menu-item" onClick={() => { setAiOpen(false); setAiPreview({ kind: 'outline' }) }}>
+                  Gliederung mit KI
+                </button>
+                <button className="menu-item" onClick={() => void designIdeas()}>
+                  Ideen für diese Slide
+                </button>
+                {slideGuides && (
+                  <>
+                    <button className="menu-item" onClick={() => setGuidesVisible((v) => !v)}>
+                      {guidesVisible ? 'Hilfsrahmen ausblenden' : 'Hilfsrahmen einblenden'}
+                    </button>
+                    <button
+                      className="menu-item"
+                      onClick={() => {
+                        setAiOpen(false)
+                        setGuides((g) => {
+                          const next = { ...g }
+                          delete next[slide.id]
+                          return next
+                        })
+                      }}
+                    >
+                      Hilfsrahmen entfernen
+                    </button>
+                  </>
+                )}
+                <p className="menu-note">Skizze verbessern und Text aus Handschrift: Striche mit dem Lasso auswählen.</p>
+              </Popover>
+            )}
+          </div>
           <button className="icon-btn" onClick={() => setExportOpen(true)} aria-label="Exportieren" title="Exportieren">
             <ExportIcon />
           </button>
@@ -284,6 +436,8 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
             onHint={showHint}
             onUndo={() => store.undo()}
             onRedo={() => store.redo()}
+            guides={slideGuides && guidesVisible ? slideGuides.guides : null}
+            onAiSelection={(action, elements) => void aiSelection(action, elements)}
           />
           <Toolbar state={tools} actions={toolActions} />
           {hint && (
@@ -303,6 +457,7 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
       </div>
       {presenting !== null && <Presenter slides={doc.slides} start={presenting} onExit={() => setPresenting(null)} />}
       {exportOpen && <ExportDialog doc={doc} onClose={() => setExportOpen(false)} />}
+      {aiDialog}
     </div>
   )
 }

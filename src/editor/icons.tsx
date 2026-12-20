@@ -236,3 +236,17 @@ export const ExportIcon = () => (
     <path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" />
   </svg>
 )
+
+export const SparkleIcon = () => (
+  <svg {...common}>
+    <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" />
+    <path d="M19 15l.7 2.3L22 18l-2.3.7L19 21l-.7-2.3L16 18l2.3-.7z" />
+  </svg>
+)
+
+export const TextFromInkIcon = () => (
+  <svg {...common}>
+    <path d="M3 17c2-3 3-3 4 0s2 3 4 0" />
+    <path d="M14 7h7M17.5 7v11" />
+  </svg>
+)

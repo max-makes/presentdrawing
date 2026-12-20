@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { MoreIcon, PlusIcon, SettingsIcon, ShareIcon } from '../editor/icons'
+import { MoreIcon, PlusIcon, SettingsIcon, ShareIcon, SparkleIcon } from '../editor/icons'
+import { OutlineDialog } from '../ai/AiDialogs'
+import { createOutlinePresentation } from '../ai/outline'
 import { newPresentation } from '../model/factory'
 import { canvasToBlob, renderThumbnail } from '../render/slideRender'
 import {
@@ -31,6 +33,7 @@ export default function Library({ onOpen }: { onOpen(id: string): void }) {
   const [lastBackup, setLastBackup] = useState<number | undefined>()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
+  const [outlineOpen, setOutlineOpen] = useState(false)
 
   const reload = async () => {
     setItems(await listPresentations())
@@ -45,6 +48,14 @@ export default function Library({ onOpen }: { onOpen(id: string): void }) {
 
   const create = async () => {
     const p = newPresentation()
+    const thumb = await canvasToBlob(renderThumbnail(p.slides[0], 384))
+    await savePresentation(p, thumb)
+    onOpen(p.id)
+  }
+
+  /** „Gliederung mit KI“: neue Präsentation mit je einer Titel-Textbox pro Slide */
+  const createFromOutline = async (title: string, titles: string[]) => {
+    const p = createOutlinePresentation(title || 'Neue Präsentation', titles)
     const thumb = await canvasToBlob(renderThumbnail(p.slides[0], 384))
     await savePresentation(p, thumb)
     onOpen(p.id)
@@ -136,6 +147,9 @@ export default function Library({ onOpen }: { onOpen(id: string): void }) {
       <header className="topbar">
         <h1 className="title">Presentdrawing</h1>
         <div className="topbar-actions">
+          <button className="btn" onClick={() => setOutlineOpen(true)}>
+            <SparkleIcon /> Gliederung mit KI
+          </button>
           <button className="btn" onClick={backupAll} disabled={!items?.length}>
             <ShareIcon /> Backup sichern
           </button>
@@ -187,6 +201,16 @@ export default function Library({ onOpen }: { onOpen(id: string): void }) {
         <div className="dialog-backdrop">
           <div className="dialog busy">{busy}</div>
         </div>
+      )}
+      {outlineOpen && (
+        <OutlineDialog
+          canAppend={false}
+          onClose={() => setOutlineOpen(false)}
+          onApply={(o) => {
+            setOutlineOpen(false)
+            void createFromOutline(o.titel, o.slides.map((s) => s.titel))
+          }}
+        />
       )}
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} onChanged={() => void reload()} />}
     </div>

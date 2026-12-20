@@ -1,4 +1,4 @@
-import { cloneSlide, newLayer, newSlide } from './factory'
+import { cloneSlide, isSlideEmpty, newLayer, newSlide } from './factory'
 import type { Background, Layer, Presentation, Slide, SlideElement } from './types'
 
 /** Höchstens 10 Ebenen pro Slide */
@@ -151,6 +151,38 @@ export class PresentationStore {
   addSlide() {
     const slide = { ...newSlide(), background: this.currentSlide.background }
     this.insertAfterCurrent(slide)
+  }
+
+  /**
+   * Slides am Ende anhängen (KI-Gliederung) – ein Rückgängig-Schritt, danach die erste neue Slide.
+   * Besteht die Präsentation nur aus einer leeren Slide, wird diese ersetzt.
+   */
+  appendSlides(newSlides: Slide[]) {
+    if (newSlides.length === 0) return
+    const old = this.doc.slides
+    const slides = old.length === 1 && isSlideEmpty(old[0]) ? newSlides : [...old, ...newSlides]
+    this.commit({ ...this.doc, slides }, newSlides[0].id)
+  }
+
+  /**
+   * Elemente einer Ebene durch neue ersetzen (KI: Handschrift, Skizze) – ein Rückgängig-Schritt.
+   * Die neuen Elemente kommen an die Stelle des untersten ersetzten Elements.
+   */
+  replaceElements(slideId: string, layerId: string, removeIds: string[], add: SlideElement[]) {
+    const remove = new Set(removeIds)
+    this.updateLayerElements(slideId, layerId, (elements) => {
+      const out: SlideElement[] = []
+      let inserted = false
+      for (const el of elements) {
+        if (!remove.has(el.id)) out.push(el)
+        else if (!inserted) {
+          out.push(...add)
+          inserted = true
+        }
+      }
+      if (!inserted) out.push(...add)
+      return out
+    })
   }
 
   duplicateSlide() {
