@@ -192,7 +192,7 @@ function ToolPanel({
   useEffect(() => {
     const onDown = (e: PointerEvent) => {
       const bar = panelRef.current?.parentElement
-      if (bar && !bar.contains(e.target as Node)) onClose()
+      if (bar && e.target instanceof Node && !bar.contains(e.target)) onClose()
     }
     window.addEventListener('pointerdown', onDown, true)
     return () => window.removeEventListener('pointerdown', onDown, true)
