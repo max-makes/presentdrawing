@@ -16,7 +16,7 @@ export interface ToolState {
   pencil: ToolSettings
   /** Radierer: width = Durchmesser in Slide-Einheiten */
   eraser: { width: number; mode: EraserMode }
-  /** Zuletzt benutzte eigene Farben, neueste zuerst */
+  /** „Meine Farben“: gespeicherte eigene Farben, neueste zuerst */
   recentColors: string[]
 }
 
@@ -63,7 +63,7 @@ export const TOOL_LABELS: Record<ToolId, string> = {
 }
 
 export const MARKER_OPACITY = 0.4
-const MAX_RECENT = 6
+const MAX_CUSTOM = 12
 
 const DEFAULTS: ToolState = {
   active: 'pen',
@@ -104,14 +104,16 @@ export function useTools() {
 
   const actions = {
     select: (active: ToolId) => setState((s) => ({ ...s, active })),
-    setColor: (color: string, custom = false) =>
-      setState((s) => {
-        if (s.active === 'eraser') return s
-        const recentColors = custom
-          ? [color, ...s.recentColors.filter((c) => c !== color)].slice(0, MAX_RECENT)
-          : s.recentColors
-        return { ...s, [s.active]: { ...s[s.active], color }, recentColors }
-      }),
+    setColor: (color: string) =>
+      setState((s) => (s.active === 'eraser' ? s : { ...s, [s.active]: { ...s[s.active], color } })),
+    /** Eigene Farbe zu „Meine Farben“ hinzufügen (vorne) */
+    saveCustomColor: (color: string) =>
+      setState((s) => ({
+        ...s,
+        recentColors: [color, ...s.recentColors.filter((c) => c !== color)].slice(0, MAX_CUSTOM),
+      })),
+    removeCustomColor: (color: string) =>
+      setState((s) => ({ ...s, recentColors: s.recentColors.filter((c) => c !== color) })),
     setWidth: (width: number) =>
       setState((s) => ({ ...s, [s.active]: { ...s[s.active], width } })),
     setEraserMode: (mode: EraserMode) => setState((s) => ({ ...s, eraser: { ...s.eraser, mode } })),

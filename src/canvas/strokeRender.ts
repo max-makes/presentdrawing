@@ -120,15 +120,21 @@ export function outlineToPath(outline: number[][]): Path2D {
  * Der Bleistift wird als Folge kurzer Liniensegmente gezeichnet. Druck steuert die Deckkraft,
  * Neigung die Breite (flacher = breiter und heller). Damit es schnell bleibt, werden Segmente mit
  * ähnlicher Deckkraft und Breite zu einem Pfad zusammengefasst (Stufen).
+ *
+ * Deckkraft wird NICHT über Transparenz erzeugt, sondern über eine deckende, zum Papier hin
+ * aufgehellte Farbe, die mit der Mischart „darken“ (Minimum je Farbkanal) gezeichnet wird – wie
+ * Graphit, das nur abdunkelt. Überlappende Segmente (runde Enden an Stufenwechseln) addieren sich
+ * dadurch nicht auf; es entstehen keine dunklen Punkte und keine Kanten zwischen den Stufen.
  */
 interface PencilBucket {
-  alpha: number
+  /** Deckkraftstufe 1…ALPHA_STEPS */
+  level: number
   width: number
   path: Path2D
 }
 
-const ALPHA_STEPS = 8
-const WIDTH_STEPS = 8
+const ALPHA_STEPS = 16
+const WIDTH_STEPS = 16
 
 function pencilBuckets(width: number, points: StrokePoint[]): PencilBucket[] {
   const pts = preparePoints(points, width * 0.5)
@@ -136,9 +142,9 @@ function pencilBuckets(width: number, points: StrokePoint[]): PencilBucket[] {
   const buckets = new Map<string, PencilBucket>()
   let lastKey = ''
 
-  const segAlpha = (q: PreparedPoint) => {
+  const segLevel = (q: PreparedPoint) => {
     const a = (0.12 + 0.88 * Math.min(1, q.raw) ** 0.9) * (1 - 0.45 * q.tilt)
-    return Math.round(a * ALPHA_STEPS) / ALPHA_STEPS || 1 / ALPHA_STEPS
+    return Math.max(1, Math.round(a * ALPHA_STEPS))
   }
   const segWidth = (q: PreparedPoint) => {
     const shade = Math.max(0, (q.tilt - 0.35) / 0.65) // ab ca. 30° Neigung breiter
@@ -152,18 +158,18 @@ function pencilBuckets(width: number, points: StrokePoint[]): PencilBucket[] {
     const path = new Path2D()
     path.moveTo(q.x, q.y)
     path.lineTo(q.x + 0.01, q.y)
-    return [{ alpha: segAlpha(q), width: segWidth(q), path }]
+    return [{ level: segLevel(q), width: segWidth(q), path }]
   }
 
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1]
     const b = pts[i]
-    const alpha = segAlpha(b)
+    const level = segLevel(b)
     const w = segWidth(b)
-    const key = `${alpha}|${w}`
+    const key = `${level}|${w}`
     let bucket = buckets.get(key)
     if (!bucket) {
-      bucket = { alpha, width: w, path: new Path2D() }
+      bucket = { level, width: w, path: new Path2D() }
       buckets.set(key, bucket)
     }
     if (key !== lastKey) bucket.path.moveTo(a.x, a.y)
@@ -173,46 +179,61 @@ function pencilBuckets(width: number, points: StrokePoint[]): PencilBucket[] {
   return [...buckets.values()]
 }
 
-/** Körnung: Rauschmuster in der Strichfarbe, je Farbe zwischengespeichert. */
-const grainCache = new Map<string, CanvasPattern | null>()
+/**
+ * Körnung: deckendes Rauschmuster, Farbe zum Weiß hin aufgehellt je Deckkraftstufe.
+ * Zwischengespeichert je Farbe und Stufe.
+ */
+const grainCache = new Map<string, CanvasPattern | string>()
+const GRAIN_SIZE = 96
 
-function grainPattern(ctx: CanvasRenderingContext2D, color: string): CanvasPattern | string {
-  let pattern = grainCache.get(color)
+/** Feste Körnung (gleich für alle Farben), 1 = volle Farbe, kleiner = helles Korn */
+const grain = (() => {
+  const g = new Float32Array(GRAIN_SIZE * GRAIN_SIZE)
+  let seed = 12345
+  for (let i = 0; i < g.length; i++) {
+    seed = (seed * 16807) % 2147483647
+    const n = seed / 2147483647
+    g[i] = n < 0.3 ? n * 2.2 : 1
+  }
+  return g
+})()
+
+function grainPattern(ctx: CanvasRenderingContext2D, color: string, level: number): CanvasPattern | string {
+  const key = `${color}|${level}`
+  let pattern = grainCache.get(key)
   if (pattern === undefined) {
-    const size = 96
-    const c = document.createElement('canvas')
-    c.width = c.height = size
-    const g = c.getContext('2d')!
     const r = parseInt(color.slice(1, 3), 16)
     const gr = parseInt(color.slice(3, 5), 16)
     const b = parseInt(color.slice(5, 7), 16)
-    const img = g.createImageData(size, size)
-    let seed = 12345
-    for (let i = 0; i < size * size; i++) {
-      seed = (seed * 16807) % 2147483647
-      const n = seed / 2147483647
-      img.data[i * 4] = r
-      img.data[i * 4 + 1] = gr
-      img.data[i * 4 + 2] = b
-      // überwiegend deckend, einzelne helle Körner
-      img.data[i * 4 + 3] = n < 0.28 ? Math.round(n * 400) : 255
+    const a = level / ALPHA_STEPS
+    const c = document.createElement('canvas')
+    c.width = c.height = GRAIN_SIZE
+    const g = c.getContext('2d')!
+    const img = g.createImageData(GRAIN_SIZE, GRAIN_SIZE)
+    for (let i = 0; i < grain.length; i++) {
+      const k = a * grain[i] // Anteil Farbe, Rest Papierweiß
+      img.data[i * 4] = Math.round(255 + (r - 255) * k)
+      img.data[i * 4 + 1] = Math.round(255 + (gr - 255) * k)
+      img.data[i * 4 + 2] = Math.round(255 + (b - 255) * k)
+      img.data[i * 4 + 3] = 255
     }
     g.putImageData(img, 0, 0)
-    pattern = ctx.createPattern(c, 'repeat')
+    const pat = ctx.createPattern(c, 'repeat')
     // Körnung fein halten: 1 Musterpixel = 0,5 Slide-Einheiten
-    pattern?.setTransform(new DOMMatrix().scale(0.5))
-    grainCache.set(color, pattern)
+    pat?.setTransform(new DOMMatrix().scale(0.5))
+    pattern = pat ?? color
+    grainCache.set(key, pattern)
   }
-  return pattern ?? color
+  return pattern
 }
 
 function drawPencil(ctx: CanvasRenderingContext2D, color: string, buckets: PencilBucket[]) {
   ctx.save()
-  ctx.strokeStyle = grainPattern(ctx, color)
+  ctx.globalCompositeOperation = 'darken'
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
   for (const bucket of buckets) {
-    ctx.globalAlpha = bucket.alpha
+    ctx.strokeStyle = grainPattern(ctx, color, bucket.level)
     ctx.lineWidth = bucket.width
     ctx.stroke(bucket.path)
   }

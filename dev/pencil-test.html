@@ -1,0 +1,26 @@
+<!doctype html>
+<html><body style="margin:0;background:#fff">
+<canvas id="c" width="1800" height="900" style="width:900px;height:450px"></canvas>
+<script type="module">
+import * as m from '/src/canvas/strokeRender.ts'
+// Bleistift mit wechselndem Druck und Neigung, wie am iPad (stark gezoomt)
+const SCALE = 2
+let seed = 3
+const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) - 0.5
+function make(y0, tilt) {
+  const pts = []
+  for (let i = 0; i < 900; i++) {
+    const x = 20 + i * 0.4 + rnd() * 0.5
+    const y = y0 + Math.sin(i / 120) * 12 + rnd() * 0.5
+    const p = 0.15 + 0.6 * (0.5 + 0.5 * Math.sin(i / 70)) + rnd() * 0.08
+    pts.push({ x: Math.round(x * SCALE) / SCALE, y: Math.round(y * SCALE) / SCALE, p, tx: tilt, ty: 0, t: i * 4 })
+  }
+  return { id: 'x', type: 'stroke', tool: 'pencil', color: '#1d1d1f', width: 6, opacity: 1, points: pts }
+}
+const ctx = document.getElementById('c').getContext('2d')
+ctx.scale(2 * SCALE, 2 * SCALE)
+m.drawStroke(ctx, make(40, 10))
+m.drawStroke(ctx, make(110, 60))
+m.drawStroke(ctx, make(175, 75))
+</script>
+</body></html>

@@ -52,7 +52,7 @@ Grund: Der Pencil liefert bis zu 240 Punkte/s, auf ganze Bildschirmpixel gerunde
 | --- | --- | --- |
 | Stift `pen` | perfect-freehand-Umriss, deckend gefüllt | thinning 0,65 · smoothing 0,6 · streamline 0,45 · runde Kappen |
 | Marker `marker` | perfect-freehand-Umriss, **ein** Füllvorgang mit Deckkraft 0,4 – dadurch keine Selbstüberlagerung innerhalb eines Strichs | thinning 0,12 · smoothing 0,7 · streamline 0,5 |
-| Bleistift `pencil` | kurze Liniensegmente mit Körnungsmuster in Strichfarbe | siehe unten |
+| Bleistift `pencil` | kurze Liniensegmente, deckend mit Mischart „darken“, Körnungsmuster | siehe unten |
 
 Gemeinsam: `size = width`, `simulatePressure = false` (echter Pencil-Druck).
 
@@ -60,9 +60,12 @@ Gemeinsam: `size = width`, `simulatePressure = false` (echter Pencil-Druck).
 
 - Neigung `n` = Winkel zur Senkrechten aus tiltX/tiltY, normiert 0…1 (1 = flach)
 - Deckkraft je Segment: `(0,12 + 0,88 · druck^0,9) · (1 − 0,45 · n)` – Druck steuert die Deckkraft, Neigung macht heller
+- **Deckkraft ohne Transparenz:** Jede Stufe wird mit einer deckenden Farbe gezeichnet, die zum Papierweiß hin aufgehellt ist (`weiß + (farbe − weiß) · deckkraft · korn`), Mischart `darken` (Minimum je Farbkanal). Graphit dunkelt dadurch nur ab; überlappende Segmente addieren sich nicht. Mit Transparenz entstanden an jedem Stufenwechsel dunkle Punkte (überlappende runde Enden).
+- Vorschau während des Zeichnens: die durchsichtige Vorschau-Ebene wird per CSS `mix-blend-mode: darken` über die Slide gelegt.
+- **Hinweis für den Export (M7):** `darken` setzt einen hellen Untergrund voraus. Auf einer transparenten Ebene ergäbe es weißliche Ränder – beim Export pro Ebene muss der Bleistift daher in Transparenz umgerechnet werden (Weiß → durchsichtig).
 - Breite je Segment: `width · (0,75 + 0,25 · druck) · (1 + 3 · s^1,5)` mit `s = max(0, (n − 0,35) / 0,65)` – ab ca. 30° Neigung deutlich breiter
-- Deckkraft und Breite werden auf 8 Stufen gerundet; Segmente gleicher Stufe werden zu einem Pfad zusammengefasst (Leistung)
-- Körnung: Rauschmuster 96 × 96, ca. 28 % der Pixel teiltransparent, 1 Musterpixel = 0,5 Slide-Einheiten
+- Deckkraft und Breite werden auf je 16 Stufen gerundet; Segmente gleicher Stufe werden zu einem Pfad zusammengefasst (Leistung), runde Enden
+- Körnung: Rauschmuster 96 × 96, ca. 30 % der Pixel heller (Korn-Faktor 0…0,66), 1 Musterpixel = 0,5 Slide-Einheiten; Muster je Farbe und Stufe zwischengespeichert
 
 ### Werkzeug-Voreinstellungen
 
@@ -74,7 +77,7 @@ Gemeinsam: `size = width`, `simulatePressure = false` (echter Pencil-Druck).
 | Radierer (Durchmesser) | 12 · 32 · 80 | 4–200 | 32, Modus „ganzer Strich“ |
 
 Standardfarben: `#1d1d1f #8e8e93 #ffffff #e5484d #f76b15 #ffc53d #30a46c #2f5bea #8e4ec6 #a1662f`.
-Werkzeugeinstellungen und die letzten 6 eigenen Farben werden lokal gespeichert (`localStorage`, Schlüssel `presentdrawing.tools.v1`), ebenso die Position der Werkzeugleiste.
+Werkzeugeinstellungen und „Meine Farben“ (bis zu 12 eigene Farben, erst nach „Übernehmen“ gespeichert, im Bearbeiten-Modus löschbar) werden lokal gespeichert (`localStorage`, Schlüssel `presentdrawing.tools.v1`), ebenso die Position der Werkzeugleiste.
 
 ## Radierer
 

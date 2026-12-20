@@ -182,6 +182,10 @@ function ToolPanel({
   const isEraser = active === 'eraser'
   const settings = isEraser ? state.eraser : state[active]
   const spec = WIDTHS[active]
+  /** Im Farbwähler gewählte, noch nicht bestätigte Farbe */
+  const [pending, setPending] = useState<string | null>(null)
+  const [editing, setEditing] = useState(false)
+  const custom = state.recentColors
 
   // Antippen außerhalb schließt das Panel
   const panelRef = useRef<HTMLDivElement>(null)
@@ -221,29 +225,62 @@ function ToolPanel({
               </button>
             ))}
           </div>
-          <div className="panel-label">Eigene Farben</div>
+          <div className="panel-label panel-label-row">
+            <span>Meine Farben</span>
+            {custom.length > 0 && (
+              <button className="text-btn" onClick={() => setEditing((e) => !e)}>
+                {editing ? 'Fertig' : 'Bearbeiten'}
+              </button>
+            )}
+          </div>
           <div className="color-grid">
-            {state.recentColors.map((c) => (
+            {custom.map((c) => (
               <button
                 key={c}
-                className={`swatch ${c === state[active].color ? 'active' : ''}`}
-                onClick={() => actions.setColor(c)}
-                aria-label={`Eigene Farbe ${c}`}
+                className={`swatch ${!editing && c === state[active].color ? 'active' : ''} ${editing ? 'removable' : ''}`}
+                onClick={() => {
+                  if (editing) {
+                    actions.removeCustomColor(c)
+                    if (custom.length === 1) setEditing(false)
+                  } else actions.setColor(c)
+                }}
+                aria-label={editing ? `Farbe ${c} löschen` : `Meine Farbe ${c}`}
               >
                 <span style={{ background: c }} />
+                {editing && <i className="remove-badge" aria-hidden="true">×</i>}
               </button>
             ))}
-            {/* Das Farbfeld liegt unsichtbar über dem Knopf: iPadOS öffnet den Farbwähler nur bei echtem Antippen */}
-            <label className="swatch add" aria-label="Eigene Farbe wählen">
-              <span>+</span>
-              <input
-                type="color"
-                className="color-overlay"
-                value={state[active].color}
-                onChange={(e) => actions.setColor(e.target.value, true)}
-              />
-            </label>
+            {!editing && (
+              /* Das Farbfeld liegt unsichtbar über dem Knopf: iPadOS öffnet den Farbwähler nur bei echtem Antippen */
+              <label className="swatch add" aria-label="Neue Farbe wählen">
+                <span>+</span>
+                <input
+                  type="color"
+                  className="color-overlay"
+                  value={pending ?? state[active].color}
+                  onChange={(e) => setPending(e.target.value)}
+                />
+              </label>
+            )}
           </div>
+          {pending && (
+            <div className="pending-color">
+              <span className="pending-swatch" style={{ background: pending }} />
+              <button className="btn" onClick={() => setPending(null)}>
+                Verwerfen
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={() => {
+                  actions.saveCustomColor(pending)
+                  actions.setColor(pending)
+                  setPending(null)
+                }}
+              >
+                Übernehmen
+              </button>
+            </div>
+          )}
         </>
       )}
 

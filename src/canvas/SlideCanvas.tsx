@@ -147,6 +147,10 @@ export default function SlideCanvas({ strokes, tool, onStrokeEnd, onStrokesRepla
     applyView(ctx)
 
     const t = s.strokeTool
+    // Der Bleistift zeichnet mit „darken“ (siehe strokeRender). Auf der durchsichtigen Vorschau-Ebene
+    // gibt es nichts zum Abdunkeln – daher mischt der Browser die Ebene selbst per „darken“ auf die Slide.
+    const blend = t.id === 'pencil' && s.points.length > 0 ? 'darken' : 'normal'
+    if (canvas.style.mixBlendMode !== blend) canvas.style.mixBlendMode = blend
     if (s.points.length > 0 && t.id !== 'eraser') {
       ctx.save()
       ctx.beginPath()
