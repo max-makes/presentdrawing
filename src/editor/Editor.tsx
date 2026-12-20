@@ -7,7 +7,11 @@ import { AutoSaver, type SaveStatus } from '../storage/autosave'
 import { loadPresentation } from '../storage/db'
 import { ImageFormatError, releaseBitmaps, storeImageFile } from '../storage/images'
 import { alertDialog } from '../ui/dialog'
-import { BackIcon, BackgroundIcon, FitIcon, ImageIcon, LayersIcon, RedoIcon, SidebarIcon, UndoIcon } from './icons'
+import ExportDialog from '../export/ExportDialog'
+import Presenter from '../present/Presenter'
+import {
+  BackIcon, BackgroundIcon, ExportIcon, FitIcon, ImageIcon, LayersIcon, PlayIcon, RedoIcon, SidebarIcon, UndoIcon,
+} from './icons'
 import LayerPanel from './LayerPanel'
 import SlideSidebar from './SlideSidebar'
 import Toolbar from './Toolbar'
@@ -61,6 +65,10 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
   const fileRef = useRef<HTMLInputElement>(null)
   const [selectRequest, setSelectRequest] = useState<{ ids: string[]; token: number } | null>(null)
   const [bgOpen, setBgOpen] = useState(false)
+  const [presentOpen, setPresentOpen] = useState(false)
+  /** Präsentation läuft ab dieser Slide (Index) */
+  const [presenting, setPresenting] = useState<number | null>(null)
+  const [exportOpen, setExportOpen] = useState(false)
 
   const slide = doc.slides.find((s) => s.id === currentSlideId) ?? doc.slides[0]
   const layer = slide.layers.find((l) => l.id === activeLayers[slide.id]) ?? defaultActiveLayer(slide)
@@ -219,6 +227,30 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
           <button className="icon-btn" onClick={() => setFitRequest((n) => n + 1)} aria-label="Slide einpassen" title="Slide einpassen">
             <FitIcon />
           </button>
+          <div className="popover-anchor">
+            <button
+              className={`icon-btn ${presentOpen ? 'toggled' : ''}`}
+              onClick={() => setPresentOpen((o) => !o)}
+              aria-label="Präsentieren"
+              aria-expanded={presentOpen}
+              title="Präsentieren"
+            >
+              <PlayIcon />
+            </button>
+            {presentOpen && (
+              <Popover onClose={() => setPresentOpen(false)} className="menu-popover">
+                <button className="menu-item" onClick={() => { setPresentOpen(false); setPresenting(0) }}>
+                  Ab der ersten Slide
+                </button>
+                <button className="menu-item" onClick={() => { setPresentOpen(false); setPresenting(slideIndex) }}>
+                  Ab dieser Slide ({slideIndex + 1})
+                </button>
+              </Popover>
+            )}
+          </div>
+          <button className="icon-btn" onClick={() => setExportOpen(true)} aria-label="Exportieren" title="Exportieren">
+            <ExportIcon />
+          </button>
           <button
             className={`icon-btn ${layersOpen ? 'toggled' : ''}`}
             onClick={() => setLayersOpen((o) => !o)}
@@ -269,6 +301,26 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
           />
         )}
       </div>
+      {presenting !== null && <Presenter slides={doc.slides} start={presenting} onExit={() => setPresenting(null)} />}
+      {exportOpen && <ExportDialog doc={doc} onClose={() => setExportOpen(false)} />}
+    </div>
+  )
+}
+
+/** Kleines Menü unter einem Knopf der oberen Leiste; Antippen außerhalb schließt es */
+function Popover({ onClose, className, children }: { onClose(): void; className?: string; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      const anchor = ref.current?.parentElement
+      if (anchor && e.target instanceof Node && !anchor.contains(e.target)) onClose()
+    }
+    window.addEventListener('pointerdown', onDown, true)
+    return () => window.removeEventListener('pointerdown', onDown, true)
+  }, [onClose])
+  return (
+    <div ref={ref} className={`popover ${className ?? ''}`}>
+      {children}
     </div>
   )
 }
@@ -281,17 +333,8 @@ const BACKGROUNDS: { value: Background; label: string }[] = [
 ]
 
 function BackgroundPicker({ value, onChange, onClose }: { value: Background; onChange(bg: Background): void; onClose(): void }) {
-  const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const onDown = (e: PointerEvent) => {
-      const anchor = ref.current?.parentElement
-      if (anchor && e.target instanceof Node && !anchor.contains(e.target)) onClose()
-    }
-    window.addEventListener('pointerdown', onDown, true)
-    return () => window.removeEventListener('pointerdown', onDown, true)
-  }, [onClose])
   return (
-    <div ref={ref} className="popover bg-picker" role="radiogroup" aria-label="Hintergrund der Slide">
+    <Popover onClose={onClose} className="bg-picker">
       {BACKGROUNDS.map((b) => (
         <button
           key={b.value}
@@ -304,6 +347,6 @@ function BackgroundPicker({ value, onChange, onClose }: { value: Background; onC
           <span>{b.label}</span>
         </button>
       ))}
-    </div>
+    </Popover>
   )
 }

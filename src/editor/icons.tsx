@@ -223,3 +223,16 @@ export const AlignIcon = ({ align }: { align: 'left' | 'center' | 'right' }) => 
     </svg>
   )
 }
+
+export const PlayIcon = () => (
+  <svg {...common}>
+    <path d="M7 4.5v15a.5.5 0 0 0 .77.42l11.5-7.5a.5.5 0 0 0 0-.84L7.77 4.08A.5.5 0 0 0 7 4.5Z" />
+  </svg>
+)
+
+export const ExportIcon = () => (
+  <svg {...common}>
+    <path d="M12 3v12M7 8l5-5 5 5" />
+    <path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" />
+  </svg>
+)

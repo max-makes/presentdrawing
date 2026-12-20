@@ -1,6 +1,6 @@
 # Datenmodell
 
-Stand: Meilenstein 6. Dieses Dokument wird in die native App (Phase 2) übernommen und mit jedem Meilenstein aktualisiert.
+Stand: Meilenstein 7. Dieses Dokument wird in die native App (Phase 2) übernommen und mit jedem Meilenstein aktualisiert.
 Quelle im Code: [`src/model/types.ts`](../src/model/types.ts).
 
 ## Koordinatensystem
@@ -298,6 +298,31 @@ images/<id>.jpg | .png   (ab Meilenstein 6, unkomprimiert abgelegt)
 - **Export** enthält alle Bilder, auf die die exportierten Präsentationen verweisen; `images` fehlt in älteren Backups.
 - **Import:** prüft `format` und `formatVersion`, migriert jede Präsentation und übernimmt deren Bilder (gleiche Bild-ids; fehlende Bilder erscheinen als Platzhalter). Bei bereits vorhandener `id`: **Ersetzen**, **Als Kopie anlegen** (durchgehend neue ids, Titel „… (Kopie)“) oder **Überspringen**.
 - **Erinnerung:** Gibt es Präsentationen und ist das letzte vollständige Backup älter als 7 Tage (oder gibt es keines), zeigt die Bibliothek einen Hinweis.
+
+## Präsentieren
+
+- Knopf „Präsentieren“ (obere Leiste): **ab der ersten** oder **ab dieser Slide**.
+- Vollbild (Fullscreen-API, wo erlaubt; als Home-Bildschirm-App ohnehin bildschirmfüllend), Slide eingepasst, Rand schwarz. Gezeichnet wird nur der Inhalt: ohne ausgeblendete Ebenen, Auswahl, Werkzeuge; mit Hintergrundmuster.
+- Weiter/zurück: Tippen auf die rechte/linke Hälfte, Wischen nach links/rechts (≥ 60 px), Tastatur (Pfeile, Leertaste, Bild auf/ab, Pos1/Ende). Mehrere Finger lösen nichts aus.
+- Beim Wechsel 1,5 s Anzeige „Slide n / m“.
+- Beenden: X oben rechts, Wischen nach unten, Esc. Bilder der Nachbar-Slides werden vorgeladen.
+- Beamer/Fernseher: Bildschirmspiegelung des iPad.
+
+## Export
+
+Knopf „Exportieren“ (obere Leiste). Exportiert wird immer die ganze Präsentation **ohne ausgeblendete Ebenen**. Der Dialog merkt sich Format und den Schalter **Hintergrundmuster** (Standard: an). Nach dem Erzeugen öffnet „Teilen / Sichern“ das Teilen-Menü (`navigator.share` mit Datei, sonst Download) – ein eigener Knopf, weil iPadOS das Teilen-Menü nur direkt nach einem Antippen erlaubt. Dateiname = Titel. Die Bibliotheken werden erst beim Export geladen.
+
+**Gruppen:** Die Elemente jeder sichtbaren Ebene werden in Stapelfolge zusammengefasst. Aufeinanderfolgende Zeichnungen werden **ein transparentes PNG**, auf ihren Umriss zugeschnitten, mit bis zu 3 Pixeln pro Slide-Einheit (höchstens 14 Mio. Pixel pro Bild, Canvas-Grenze des iPad). Jede Ebene ergibt eigene Bilder.
+
+| | PDF ([jsPDF](https://github.com/parallax/jsPDF), MIT) | PowerPoint ([PptxGenJS](https://github.com/gitbrent/PptxGenJS), MIT) |
+| --- | --- | --- |
+| Seite / Folie | 960 × 540 pt (1 Einheit = 0,5 pt) | 13,333 × 7,5 Zoll (16:9) |
+| Striche, Formen | PNG-Gruppen | PNG-Gruppen |
+| Textbox | im PNG wie in der App gezeichnet; zusätzlich **unsichtbarer Text** (Helvetica, Zeile für Zeile auf die Breite gestreckt, mitgedreht) → auswähl- und durchsuchbar | echtes Textfeld: Schrift „Helvetica Neue“, Größe = fontSize × 0,5 pt, Zeilenabstand 1,25, Farbe, fett, kursiv, Ausrichtung, Drehung, Rand 0, Höhe mit 25 % Reserve |
+| Bild | Original eingebettet (JPEG/PNG, gleiche Bilder nur einmal); gedrehte Bilder in der PNG-Gruppe | Original als Bild, gedreht (PowerPoint dreht um die Mitte – die Lage wird umgerechnet) |
+| Hintergrundmuster | Vektorlinien bzw. -punkte | Folienhintergrund als PNG (3840 × 2160) |
+
+Unsichtbarer PDF-Text nutzt die Standardschrift Helvetica (WinAnsi): Umlaute und ß gehen, Zeichen außerhalb davon (z. B. Emoji) sind im unsichtbaren Text nicht auswählbar; die sichtbare Darstellung ist davon nicht betroffen.
 
 ## Leistung
 
