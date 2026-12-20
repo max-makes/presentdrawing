@@ -1,9 +1,9 @@
 import type { Stroke } from './types'
 
-/** Ein umkehrbarer Bearbeitungsschritt. */
+/** Ein Bearbeitungsschritt: Zustand vorher und nachher (nur Verweise, daher speichersparsam). */
 interface Command {
-  apply(strokes: Stroke[]): Stroke[]
-  revert(strokes: Stroke[]): Stroke[]
+  before: Stroke[]
+  after: Stroke[]
 }
 
 export interface SlideState {
@@ -33,31 +33,30 @@ export class SlideStore {
   getState = () => this.state
 
   addStroke(stroke: Stroke) {
-    this.execute({
-      apply: (s) => [...s, stroke],
-      revert: (s) => s.filter((x) => x !== stroke),
-    })
+    this.replaceStrokes([...this.state.strokes, stroke])
+  }
+
+  /** Ersetzt die ganze Strichliste in einem Schritt (z. B. nach dem Radieren). */
+  replaceStrokes(after: Stroke[]) {
+    if (after === this.state.strokes) return
+    this.undoStack.push({ before: this.state.strokes, after })
+    if (this.undoStack.length > HISTORY_LIMIT) this.undoStack.shift()
+    this.redoStack = []
+    this.update(after)
   }
 
   undo() {
     const cmd = this.undoStack.pop()
     if (!cmd) return
     this.redoStack.push(cmd)
-    this.update(cmd.revert(this.state.strokes))
+    this.update(cmd.before)
   }
 
   redo() {
     const cmd = this.redoStack.pop()
     if (!cmd) return
     this.undoStack.push(cmd)
-    this.update(cmd.apply(this.state.strokes))
-  }
-
-  private execute(cmd: Command) {
-    this.undoStack.push(cmd)
-    if (this.undoStack.length > HISTORY_LIMIT) this.undoStack.shift()
-    this.redoStack = []
-    this.update(cmd.apply(this.state.strokes))
+    this.update(cmd.after)
   }
 
   private update(strokes: Stroke[]) {

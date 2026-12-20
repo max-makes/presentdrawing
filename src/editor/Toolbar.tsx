@@ -1,0 +1,277 @@
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { EraserIcon, GripIcon, MarkerIcon, PenIcon, PencilIcon } from './icons'
+import { STANDARD_COLORS, TOOL_LABELS, WIDTHS, type ToolId, type ToolState, type useTools } from './tools'
+
+type Actions = ReturnType<typeof useTools>[1]
+
+const TOOL_ICONS: Record<ToolId, () => React.JSX.Element> = {
+  pen: PenIcon,
+  marker: MarkerIcon,
+  pencil: PencilIcon,
+  eraser: EraserIcon,
+}
+const TOOL_ORDER: ToolId[] = ['pen', 'marker', 'pencil', 'eraser']
+
+const POS_KEY = 'presentdrawing.toolbarPos.v1'
+
+interface Pos {
+  x: number
+  y: number
+}
+
+function loadPos(): Pos | null {
+  try {
+    return JSON.parse(localStorage.getItem(POS_KEY) ?? 'null')
+  } catch {
+    return null
+  }
+}
+
+export default function Toolbar({ state, actions }: { state: ToolState; actions: Actions }) {
+  const [panelOpen, setPanelOpen] = useState(false)
+  const [pos, setPos] = useState<Pos | null>(loadPos)
+  const barRef = useRef<HTMLDivElement>(null)
+  const drag = useRef<{ id: number; dx: number; dy: number } | null>(null)
+
+  const active = state.active
+  const isEraser = active === 'eraser'
+  const settings = isEraser ? state.eraser : state[active]
+  const spec = WIDTHS[active]
+
+  // Position in den sichtbaren Bereich zwingen (z. B. nach Drehen des iPad)
+  const clamp = (p: Pos): Pos => {
+    const bar = barRef.current
+    const parent = bar?.offsetParent as HTMLElement | null
+    if (!bar || !parent) return p
+    const maxX = parent.clientWidth - bar.offsetWidth - 8
+    const maxY = parent.clientHeight - bar.offsetHeight - 8
+    return { x: Math.min(Math.max(8, p.x), maxX), y: Math.min(Math.max(60, p.y), maxY) }
+  }
+
+  useEffect(() => {
+    if (!pos) return
+    const onResize = () => setPos((p) => (p ? clamp(p) : p))
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [pos === null])
+
+  useEffect(() => {
+    if (pos) localStorage.setItem(POS_KEY, JSON.stringify(pos))
+    else localStorage.removeItem(POS_KEY)
+  }, [pos])
+
+  const onGripDown = (e: React.PointerEvent) => {
+    const bar = barRef.current!
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      // Zeiger schon beendet
+    }
+    drag.current = { id: e.pointerId, dx: e.clientX - bar.offsetLeft, dy: e.clientY - bar.offsetTop }
+  }
+  const onGripMove = (e: React.PointerEvent) => {
+    const d = drag.current
+    if (!d || d.id !== e.pointerId) return
+    setPos(clamp({ x: e.clientX - d.dx, y: e.clientY - d.dy }))
+  }
+  const onGripUp = (e: React.PointerEvent) => {
+    if (drag.current?.id === e.pointerId) drag.current = null
+  }
+
+  const onToolTap = (id: ToolId) => {
+    if (id === active) setPanelOpen((o) => !o)
+    else {
+      actions.select(id)
+      setPanelOpen(false)
+    }
+  }
+
+  // Panel oberhalb der Leiste, wenn sie in der unteren Hälfte liegt, sonst darunter
+  const parentH = (barRef.current?.offsetParent as HTMLElement | null)?.clientHeight ?? 800
+  const panelAbove = pos ? pos.y > parentH / 2 : true
+
+  const style: CSSProperties = pos ? { left: pos.x, top: pos.y, bottom: 'auto', transform: 'none' } : {}
+
+  return (
+    <div ref={barRef} className="toolbar" style={style} role="toolbar" aria-label="Werkzeuge">
+      <button
+        className="grip"
+        aria-label="Werkzeugleiste verschieben"
+        onPointerDown={onGripDown}
+        onPointerMove={onGripMove}
+        onPointerUp={onGripUp}
+        onPointerCancel={onGripUp}
+        onDoubleClick={() => setPos(null)}
+      >
+        <GripIcon />
+      </button>
+
+      {TOOL_ORDER.map((id) => {
+        const Icon = TOOL_ICONS[id]
+        const color = id === 'eraser' ? undefined : state[id].color
+        return (
+          <button
+            key={id}
+            className={`tool-btn ${id === active ? 'active' : ''}`}
+            onClick={() => onToolTap(id)}
+            aria-label={TOOL_LABELS[id]}
+            aria-pressed={id === active}
+            title={id === active ? `${TOOL_LABELS[id]} – Einstellungen` : TOOL_LABELS[id]}
+          >
+            <Icon />
+            {color && <span className="tool-color" style={{ background: color }} />}
+          </button>
+        )
+      })}
+
+      <span className="divider" />
+
+      {isEraser ? (
+        <button
+          className="mode-btn"
+          onClick={() => actions.setEraserMode(state.eraser.mode === 'stroke' ? 'partial' : 'stroke')}
+          aria-label="Radierer-Modus wechseln"
+        >
+          {state.eraser.mode === 'stroke' ? 'Ganzer Strich' : 'Teilweise'}
+        </button>
+      ) : (
+        <button
+          className="swatch active"
+          onClick={() => setPanelOpen((o) => !o)}
+          aria-label="Farbe wählen"
+        >
+          <span style={{ background: state[active].color }} />
+        </button>
+      )}
+
+      {spec.presets.map((w, i) => (
+        <button
+          key={i}
+          className={`width-btn ${w === settings.width ? 'active' : ''}`}
+          onClick={() => actions.setWidth(w)}
+          aria-label={`Stärke ${['fein', 'mittel', 'dick'][i]}`}
+        >
+          <span style={{ width: 4 + i * 5, height: 4 + i * 5 }} />
+        </button>
+      ))}
+
+      {panelOpen && (
+        <ToolPanel
+          state={state}
+          actions={actions}
+          above={panelAbove}
+          onClose={() => setPanelOpen(false)}
+        />
+      )}
+    </div>
+  )
+}
+
+function ToolPanel({
+  state,
+  actions,
+  above,
+  onClose,
+}: {
+  state: ToolState
+  actions: Actions
+  above: boolean
+  onClose(): void
+}) {
+  const active = state.active
+  const isEraser = active === 'eraser'
+  const settings = isEraser ? state.eraser : state[active]
+  const spec = WIDTHS[active]
+
+  // Antippen außerhalb schließt das Panel
+  const panelRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      const bar = panelRef.current?.parentElement
+      if (bar && !bar.contains(e.target as Node)) onClose()
+    }
+    window.addEventListener('pointerdown', onDown, true)
+    return () => window.removeEventListener('pointerdown', onDown, true)
+  }, [onClose])
+
+  return (
+    <div ref={panelRef} className={`tool-panel ${above ? 'above' : 'below'}`} role="dialog" aria-label={`${TOOL_LABELS[active]} – Einstellungen`}>
+      <div className="panel-title">{TOOL_LABELS[active]}</div>
+
+      {isEraser ? (
+        <div className="segmented" role="radiogroup" aria-label="Radierer-Modus">
+          <button className={state.eraser.mode === 'stroke' ? 'active' : ''} onClick={() => actions.setEraserMode('stroke')}>
+            Ganzen Strich löschen
+          </button>
+          <button className={state.eraser.mode === 'partial' ? 'active' : ''} onClick={() => actions.setEraserMode('partial')}>
+            Teile wegradieren
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="color-grid">
+            {STANDARD_COLORS.map((c) => (
+              <button
+                key={c}
+                className={`swatch ${c === state[active].color ? 'active' : ''}`}
+                onClick={() => actions.setColor(c)}
+                aria-label={`Farbe ${c}`}
+              >
+                <span style={{ background: c }} />
+              </button>
+            ))}
+          </div>
+          <div className="panel-label">Eigene Farben</div>
+          <div className="color-grid">
+            {state.recentColors.map((c) => (
+              <button
+                key={c}
+                className={`swatch ${c === state[active].color ? 'active' : ''}`}
+                onClick={() => actions.setColor(c)}
+                aria-label={`Eigene Farbe ${c}`}
+              >
+                <span style={{ background: c }} />
+              </button>
+            ))}
+            {/* Das Farbfeld liegt unsichtbar über dem Knopf: iPadOS öffnet den Farbwähler nur bei echtem Antippen */}
+            <label className="swatch add" aria-label="Eigene Farbe wählen">
+              <span>+</span>
+              <input
+                type="color"
+                className="color-overlay"
+                value={state[active].color}
+                onChange={(e) => actions.setColor(e.target.value, true)}
+              />
+            </label>
+          </div>
+        </>
+      )}
+
+      <div className="panel-label">
+        {isEraser ? 'Größe' : 'Stärke'}: {Math.round(settings.width)}
+      </div>
+      <div className="width-row">
+        {spec.presets.map((w, i) => (
+          <button
+            key={i}
+            className={`width-btn ${w === settings.width ? 'active' : ''}`}
+            onClick={() => actions.setWidth(w)}
+            aria-label={`Stärke ${['fein', 'mittel', 'dick'][i]}`}
+          >
+            <span style={{ width: 4 + i * 5, height: 4 + i * 5 }} />
+          </button>
+        ))}
+        <input
+          type="range"
+          className="slider"
+          min={spec.min}
+          max={spec.max}
+          step={1}
+          value={settings.width}
+          onChange={(e) => actions.setWidth(Number(e.target.value))}
+          aria-label="Stärke frei einstellen"
+        />
+      </div>
+    </div>
+  )
+}

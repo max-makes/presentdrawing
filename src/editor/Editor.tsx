@@ -2,19 +2,13 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import SlideCanvas from '../canvas/SlideCanvas'
 import { SlideStore } from '../model/slideStore'
 import { FitIcon, RedoIcon, UndoIcon } from './icons'
-
-const COLORS = ['#1d1d1f', '#2f5bea', '#e5484d', '#30a46c']
-const WIDTHS = [
-  { label: 'Fein', value: 4 },
-  { label: 'Mittel', value: 8 },
-  { label: 'Dick', value: 16 },
-]
+import Toolbar from './Toolbar'
+import { activeTool, useTools } from './tools'
 
 export default function Editor() {
   const [store] = useState(() => new SlideStore())
   const { strokes, canUndo, canRedo } = useSyncExternalStore(store.subscribe, store.getState)
-  const [color, setColor] = useState(COLORS[0])
-  const [width, setWidth] = useState(WIDTHS[1].value)
+  const [tools, toolActions] = useTools()
   const [fitRequest, setFitRequest] = useState(0)
 
   // Tastatur am Computer: Strg+Z / Strg+Umschalt+Z / Strg+Y
@@ -51,37 +45,15 @@ export default function Editor() {
 
       <SlideCanvas
         strokes={strokes}
-        color={color}
-        width={width}
+        tool={activeTool(tools)}
         fitRequest={fitRequest}
         onStrokeEnd={(stroke) => store.addStroke(stroke)}
+        onStrokesReplace={(next) => store.replaceStrokes(next)}
         onUndo={() => store.undo()}
         onRedo={() => store.redo()}
       />
 
-      <div className="toolbar" role="toolbar" aria-label="Werkzeuge">
-        {COLORS.map((c) => (
-          <button
-            key={c}
-            className={`swatch ${c === color ? 'active' : ''}`}
-            onClick={() => setColor(c)}
-            aria-label={`Farbe ${c}`}
-          >
-            <span style={{ background: c }} />
-          </button>
-        ))}
-        <span className="divider" />
-        {WIDTHS.map((w) => (
-          <button
-            key={w.value}
-            className={`width-btn ${w.value === width ? 'active' : ''}`}
-            onClick={() => setWidth(w.value)}
-            aria-label={`Strichstärke ${w.label}`}
-          >
-            <span style={{ width: w.value / 1.5 + 2, height: w.value / 1.5 + 2 }} />
-          </button>
-        ))}
-      </div>
+      <Toolbar state={tools} actions={toolActions} />
     </div>
   )
 }

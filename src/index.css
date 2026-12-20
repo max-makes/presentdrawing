@@ -117,17 +117,18 @@ button {
 
 .toolbar {
   position: absolute;
-  z-index: 2;
+  z-index: 3;
   left: 50%;
   bottom: calc(16px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 4px 8px;
-  background: rgba(255, 255, 255, 0.96);
+  padding: 4px 8px 4px 2px;
+  background: rgba(255, 255, 255, 0.97);
   border-radius: 16px;
   box-shadow: 0 4px 24px rgba(0, 0, 0, 0.14);
+  touch-action: none;
 }
 
 .divider {
@@ -137,8 +138,11 @@ button {
   background: #e5e5ea;
 }
 
+.grip,
+.tool-btn,
 .swatch,
 .width-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -147,17 +151,64 @@ button {
   border: none;
   border-radius: 12px;
   background: transparent;
+  padding: 0;
+}
+
+.grip {
+  width: 30px;
+  color: #aeaeb2;
+  cursor: grab;
+}
+
+.tool-btn {
+  color: #3a3a3c;
+}
+
+.tool-btn.active {
+  background: #e8eefc;
+  color: var(--accent);
+}
+
+.tool-color {
+  position: absolute;
+  bottom: 4px;
+  right: 6px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px #fff, 0 0 0 2.5px rgba(0, 0, 0, 0.12);
 }
 
 .swatch span {
   width: 26px;
   height: 26px;
   border-radius: 50%;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.15);
 }
 
 .swatch.active span {
   box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--accent);
+}
+
+.swatch.add span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  color: #6e6e73;
+  background: conic-gradient(#e5484d, #ffc53d, #30a46c, #2f5bea, #8e4ec6, #e5484d);
+  color: #fff;
+  font-weight: 600;
+}
+
+.color-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  border: none;
+  padding: 0;
 }
 
 .width-btn span {
@@ -167,6 +218,91 @@ button {
 
 .width-btn.active {
   background: #ececf0;
+}
+
+.mode-btn {
+  min-width: 44px;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+/* ---------- Werkzeug-Einstellungen ---------- */
+
+.tool-panel {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 340px;
+  padding: 14px;
+  background: #fff;
+  border-radius: 16px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.18);
+}
+
+.tool-panel.above {
+  bottom: calc(100% + 10px);
+}
+
+.tool-panel.below {
+  top: calc(100% + 10px);
+}
+
+.panel-title {
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+.panel-label {
+  margin: 12px 0 6px;
+  font-size: 13px;
+  color: #6e6e73;
+}
+
+.color-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 44px);
+  gap: 6px 8px;
+}
+
+.width-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.slider {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  accent-color: var(--accent);
+}
+
+.segmented {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 12px;
+  background: #ececf0;
+}
+
+.segmented button {
+  flex: 1;
+  min-height: 44px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  font-size: 14px;
+}
+
+.segmented button.active {
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  font-weight: 600;
 }
 
 /* ---------- Update-Hinweis ---------- */

@@ -1,6 +1,9 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { SLIDE_HEIGHT, SLIDE_WIDTH, newId, type Stroke, type StrokePoint } from '../model/types'
-import { drawStroke, outlineToPath, strokeOutline } from './strokeRender'
+import type { ActiveTool } from '../editor/tools'
+import { MARKER_OPACITY } from '../editor/tools'
+import { erasePartial, eraseWholeStrokes } from './erase'
+import { drawLiveStroke, drawStroke } from './strokeRender'
 
 /** Abbildung Slide-Einheiten → CSS-Pixel: screen = slide * scale + offset */
 interface View {
@@ -11,9 +14,10 @@ interface View {
 
 interface Props {
   strokes: Stroke[]
-  color: string
-  width: number
+  tool: ActiveTool
   onStrokeEnd(stroke: Stroke): void
+  /** Neue Strichliste nach dem Radieren (ein Rückgängig-Schritt) */
+  onStrokesReplace(strokes: Stroke[]): void
   onUndo(): void
   onRedo(): void
   /** Wird erhöht, um die Slide neu einzupassen. */
@@ -49,7 +53,11 @@ const TAP_MAX_MS = 350
 const TAP_MAX_MOVE = 12
 const FIT_MARGIN = 24
 
-export default function SlideCanvas({ strokes, color, width, onStrokeEnd, onUndo, onRedo, fitRequest }: Props) {
+function opacityOf(tool: ActiveTool) {
+  return tool.id === 'marker' ? MARKER_OPACITY : 1
+}
+
+export default function SlideCanvas({ strokes, tool, onStrokeEnd, onStrokesReplace, onUndo, onRedo, fitRequest }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const baseRef = useRef<HTMLCanvasElement>(null)
   const liveRef = useRef<HTMLCanvasElement>(null)
@@ -60,9 +68,13 @@ export default function SlideCanvas({ strokes, color, width, onStrokeEnd, onUndo
     fitted: true,
     size: { w: 0, h: 0, dpr: 1 },
     strokes,
-    color,
-    width,
-    callbacks: { onStrokeEnd, onUndo, onRedo },
+    tool,
+    callbacks: { onStrokeEnd, onStrokesReplace, onUndo, onRedo },
+    /** Werkzeug des laufenden Strichs (bleibt bis zum Absetzen gleich) */
+    strokeTool: tool,
+    /** Arbeitskopie während des Radierens */
+    working: null as Stroke[] | null,
+    eraserPos: null as { x: number; y: number } | null,
     // aktiver Strich
     penId: -1,
     penStart: 0,
@@ -79,9 +91,8 @@ export default function SlideCanvas({ strokes, color, width, onStrokeEnd, onUndo
   }).current
 
   s.strokes = strokes
-  s.color = color
-  s.width = width
-  s.callbacks = { onStrokeEnd, onUndo, onRedo }
+  s.tool = tool
+  s.callbacks = { onStrokeEnd, onStrokesReplace, onUndo, onRedo }
 
   // ---------- Darstellung ----------
 
@@ -122,7 +133,7 @@ export default function SlideCanvas({ strokes, color, width, onStrokeEnd, onUndo
     ctx.beginPath()
     ctx.rect(0, 0, SLIDE_WIDTH, SLIDE_HEIGHT)
     ctx.clip()
-    for (const stroke of s.strokes) drawStroke(ctx, stroke)
+    for (const stroke of s.working ?? s.strokes) drawStroke(ctx, stroke)
     ctx.restore()
   }
 
@@ -135,21 +146,28 @@ export default function SlideCanvas({ strokes, color, width, onStrokeEnd, onUndo
     ctx.clearRect(0, 0, canvas.width, canvas.height)
     applyView(ctx)
 
-    if (s.points.length > 0) {
+    const t = s.strokeTool
+    if (s.points.length > 0 && t.id !== 'eraser') {
       ctx.save()
       ctx.beginPath()
       ctx.rect(0, 0, SLIDE_WIDTH, SLIDE_HEIGHT)
       ctx.clip()
-      ctx.fillStyle = s.color
-      ctx.fill(outlineToPath(strokeOutline({ width: s.width }, s.points, false)))
+      drawLiveStroke(ctx, { tool: t.id, color: t.color, width: t.width, opacity: opacityOf(t) }, s.points)
       ctx.restore()
-    } else if (s.hover) {
-      // Schwebender Pencil: Kreis in Strichbreite
+    }
+    // Kreis in Strichbreite: beim Radieren und wenn der Pencil schwebt
+    const ring = s.eraserPos ?? (s.points.length === 0 ? s.hover : null)
+    if (ring) {
+      const w = s.penId !== -1 ? t.width : s.tool.width
       ctx.beginPath()
-      ctx.arc(s.hover.x, s.hover.y, Math.max(s.width / 2, 2 / s.view.scale), 0, Math.PI * 2)
+      ctx.arc(ring.x, ring.y, Math.max(w / 2, 2 / s.view.scale), 0, Math.PI * 2)
       ctx.lineWidth = 1.5 / s.view.scale
       ctx.strokeStyle = 'rgba(0,0,0,0.45)'
       ctx.stroke()
+      if (s.eraserPos) {
+        ctx.fillStyle = 'rgba(255,255,255,0.35)'
+        ctx.fill()
+      }
     }
   }
 
@@ -220,12 +238,22 @@ export default function SlideCanvas({ strokes, color, width, onStrokeEnd, onUndo
       const { x, y } = toSlide(e.clientX, e.clientY)
       // Maus meldet beim Drücken 0,5; ohne Druck (0) einen Mittelwert annehmen
       const p = e.pointerType === 'pen' ? e.pressure : 0.5
+      let tx = e.tiltX || 0
+      let ty = e.tiltY || 0
+      // Safari meldet beim Pencil teils nur altitudeAngle/azimuthAngle → in tiltX/tiltY umrechnen
+      const alt = (e as PointerEvent & { altitudeAngle?: number }).altitudeAngle
+      const az = (e as PointerEvent & { azimuthAngle?: number }).azimuthAngle
+      if (!tx && !ty && alt !== undefined && az !== undefined && alt < Math.PI / 2 - 0.001) {
+        const tanAlt = Math.tan(alt)
+        tx = (Math.atan(Math.cos(az) / tanAlt) * 180) / Math.PI
+        ty = (Math.atan(Math.sin(az) / tanAlt) * 180) / Math.PI
+      }
       return {
         x: Math.round(x * 100) / 100,
         y: Math.round(y * 100) / 100,
         p: Math.round(p * 1000) / 1000,
-        tx: e.tiltX || 0,
-        ty: e.tiltY || 0,
+        tx: Math.round(tx * 10) / 10,
+        ty: Math.round(ty * 10) / 10,
         t: Math.round(e.timeStamp - s.penStart),
       }
     }
@@ -278,8 +306,13 @@ export default function SlideCanvas({ strokes, color, width, onStrokeEnd, onUndo
         capture(e)
         s.penId = e.pointerId
         s.penStart = e.timeStamp
+        s.strokeTool = s.tool
         s.points = [makePoint(e)]
         s.hover = null
+        if (s.tool.id === 'eraser') {
+          s.working = s.strokes
+          eraseStep(s.points[0], s.points[0])
+        }
         // Handballen, der schon aufliegt, wird ab jetzt ignoriert
         s.touches.forEach((t) => (t.ignored = true))
         s.pinch = null
@@ -303,7 +336,11 @@ export default function SlideCanvas({ strokes, color, width, onStrokeEnd, onUndo
     const onPointerMove = (e: PointerEvent) => {
       if (e.pointerId === s.penId) {
         const events = e.getCoalescedEvents?.() ?? []
-        for (const ce of events.length ? events : [e]) s.points.push(makePoint(ce))
+        for (const ce of events.length ? events : [e]) {
+          const pt = makePoint(ce)
+          if (s.strokeTool.id === 'eraser') eraseStep(s.points[s.points.length - 1], pt)
+          s.points.push(pt)
+        }
         invalidate(false, true)
         return
       }
@@ -323,19 +360,41 @@ export default function SlideCanvas({ strokes, color, width, onStrokeEnd, onUndo
       if (activeTouches().length >= 2) updatePinch()
     }
 
+    /** Radierer von a nach b bewegen und die Arbeitskopie anpassen */
+    const eraseStep = (a: { x: number; y: number }, b: { x: number; y: number }) => {
+      if (!s.working) return
+      const radius = s.strokeTool.width / 2
+      const erase = s.strokeTool.eraserMode === 'partial' ? erasePartial : eraseWholeStrokes
+      const next = erase(s.working, a, b, radius)
+      if (next !== s.working) {
+        s.working = next
+        invalidate(true, false)
+      }
+      s.eraserPos = b
+    }
+
     const finishStroke = (cancelled: boolean) => {
       // Den pointerup-Punkt nicht übernehmen: Er meldet Druck 0 und liegt auf dem letzten Punkt.
       const points = s.points
+      const t = s.strokeTool
       s.penId = -1
       s.points = []
+      if (t.id === 'eraser') {
+        const working = s.working
+        s.working = null
+        s.eraserPos = null
+        if (!cancelled && working && working !== s.strokes) s.callbacks.onStrokesReplace(working)
+        invalidate(true, true)
+        return
+      }
       if (!cancelled && points.length > 0) {
         s.callbacks.onStrokeEnd({
           id: newId(),
           type: 'stroke',
-          tool: 'pen',
-          color: s.color,
-          width: s.width,
-          opacity: 1,
+          tool: t.id,
+          color: t.color,
+          width: t.width,
+          opacity: opacityOf(t),
           points,
         })
       }
