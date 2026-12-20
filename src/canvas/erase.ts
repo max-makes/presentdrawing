@@ -1,4 +1,4 @@
-import { newId, type Stroke, type StrokePoint } from '../model/types'
+import { newId, type SlideElement, type Stroke, type StrokePoint } from '../model/types'
 
 /**
  * Radierer. Beide Modi arbeiten auf einer Arbeitskopie der Strichliste, die während der Geste
@@ -89,9 +89,9 @@ function hits(stroke: Stroke, from: { x: number; y: number }, to: { x: number; y
 
 /** Modus „ganzen Strich löschen“ */
 export function eraseWholeStrokes(
-  strokes: Stroke[], from: { x: number; y: number }, to: { x: number; y: number }, radius: number,
-): Stroke[] {
-  const next = strokes.filter((s) => !hits(s, from, to, radius))
+  strokes: SlideElement[], from: { x: number; y: number }, to: { x: number; y: number }, radius: number,
+): SlideElement[] {
+  const next = strokes.filter((s) => s.type !== 'stroke' || !hits(s, from, to, radius))
   return next.length === strokes.length ? strokes : next
 }
 
@@ -120,12 +120,12 @@ function densify(points: StrokePoint[], maxGap: number): StrokePoint[] {
 
 /** Modus „Teile wegradieren“: Getroffene Punkte entfernen, der Strich wird dabei geteilt. */
 export function erasePartial(
-  strokes: Stroke[], from: { x: number; y: number }, to: { x: number; y: number }, radius: number,
-): Stroke[] {
+  strokes: SlideElement[], from: { x: number; y: number }, to: { x: number; y: number }, radius: number,
+): SlideElement[] {
   let changed = false
-  const next: Stroke[] = []
+  const next: SlideElement[] = []
   for (const stroke of strokes) {
-    if (!hits(stroke, from, to, radius)) {
+    if (stroke.type !== 'stroke' || !hits(stroke, from, to, radius)) {
       next.push(stroke)
       continue
     }

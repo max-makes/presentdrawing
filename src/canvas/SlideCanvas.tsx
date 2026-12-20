@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
-import { SLIDE_HEIGHT, SLIDE_WIDTH, newId, type Stroke, type StrokePoint } from '../model/types'
+import { SLIDE_HEIGHT, SLIDE_WIDTH, newId, type Slide, type SlideElement, type Stroke, type StrokePoint } from '../model/types'
+import { drawElement, drawSlide } from '../render/slideRender'
 import type { ActiveTool } from '../editor/tools'
 import { MARKER_OPACITY } from '../editor/tools'
 import { erasePartial, eraseWholeStrokes } from './erase'
-import { drawLiveStroke, drawStroke } from './strokeRender'
+import { drawLiveStroke } from './strokeRender'
 
 /** Abbildung Slide-Einheiten → CSS-Pixel: screen = slide * scale + offset */
 interface View {
@@ -13,11 +14,13 @@ interface View {
 }
 
 interface Props {
-  strokes: Stroke[]
+  slide: Slide
+  /** Ebene, auf der gezeichnet und radiert wird */
+  activeLayerId: string
   tool: ActiveTool
   onStrokeEnd(stroke: Stroke): void
-  /** Neue Strichliste nach dem Radieren (ein Rückgängig-Schritt) */
-  onStrokesReplace(strokes: Stroke[]): void
+  /** Neue Elementliste der aktiven Ebene nach dem Radieren (ein Rückgängig-Schritt) */
+  onLayerReplace(elements: SlideElement[]): void
   onUndo(): void
   onRedo(): void
   /** Wird erhöht, um die Slide neu einzupassen. */
@@ -57,7 +60,24 @@ function opacityOf(tool: ActiveTool) {
   return tool.id === 'marker' ? MARKER_OPACITY : 1
 }
 
-export default function SlideCanvas({ strokes, tool, onStrokeEnd, onStrokesReplace, onUndo, onRedo, fitRequest }: Props) {
+/** Was zuletzt auf die Basis-Ebene gezeichnet wurde – für schnelles Nachzeichnen. */
+interface Rendered {
+  slide: Slide
+  view: View
+  w: number
+  h: number
+}
+
+export default function SlideCanvas({
+  slide,
+  activeLayerId,
+  tool,
+  onStrokeEnd,
+  onLayerReplace,
+  onUndo,
+  onRedo,
+  fitRequest,
+}: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const baseRef = useRef<HTMLCanvasElement>(null)
   const liveRef = useRef<HTMLCanvasElement>(null)
@@ -67,13 +87,19 @@ export default function SlideCanvas({ strokes, tool, onStrokeEnd, onStrokesRepla
     view: { scale: 1, x: 0, y: 0 } as View,
     fitted: true,
     size: { w: 0, h: 0, dpr: 1 },
-    strokes,
+    slide,
+    activeLayerId,
     tool,
-    callbacks: { onStrokeEnd, onStrokesReplace, onUndo, onRedo },
+    callbacks: { onStrokeEnd, onLayerReplace, onUndo, onRedo },
+    rendered: null as Rendered | null,
+    /** Zwischenbild während Zoom/Verschieben: Basis-Ebene wird nur skaliert, nicht neu gezeichnet */
+    snapshot: null as { canvas: HTMLCanvasElement; view: View } | null,
+    gesture: false,
+    wheelTimer: 0,
     /** Werkzeug des laufenden Strichs (bleibt bis zum Absetzen gleich) */
     strokeTool: tool,
     /** Arbeitskopie während des Radierens */
-    working: null as Stroke[] | null,
+    working: null as SlideElement[] | null,
     eraserPos: null as { x: number; y: number } | null,
     // aktiver Strich
     penId: -1,
@@ -90,9 +116,12 @@ export default function SlideCanvas({ strokes, tool, onStrokeEnd, onStrokesRepla
     frame: 0,
   }).current
 
-  s.strokes = strokes
+  s.slide = slide
+  s.activeLayerId = activeLayerId
   s.tool = tool
-  s.callbacks = { onStrokeEnd, onStrokesReplace, onUndo, onRedo }
+  s.callbacks = { onStrokeEnd, onLayerReplace, onUndo, onRedo }
+
+  const activeElements = () => s.slide.layers.find((l) => l.id === s.activeLayerId)?.elements ?? []
 
   // ---------- Darstellung ----------
 
@@ -111,11 +140,70 @@ export default function SlideCanvas({ strokes, tool, onStrokeEnd, onStrokesRepla
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * x, dpr * y)
   }
 
+  const sameView = (a: View, b: View) => a.scale === b.scale && a.x === b.x && a.y === b.y
+
+  /**
+   * Nur neu hinzugekommene Elemente obendrauf zeichnen? Möglich, wenn dieselbe Slide in derselben
+   * Ansicht schon gezeichnet ist, nur die aktive Ebene am Ende gewachsen ist und darüber nichts liegt.
+   */
+  const appendedElements = (prev: Slide, cur: Slide): SlideElement[] | null => {
+    if (prev.id !== cur.id || prev.layers.length !== cur.layers.length || prev.background !== cur.background) return null
+    let added: SlideElement[] | null = null
+    let aboveHasContent = false
+    for (let i = cur.layers.length - 1; i >= 0; i--) {
+      const a = prev.layers[i]
+      const b = cur.layers[i]
+      if (a === b) {
+        if (added === null && b.visible && b.elements.length) aboveHasContent = true
+        continue
+      }
+      if (added !== null || a.id !== b.id || a.visible !== b.visible || !b.visible) return null
+      const n = a.elements.length
+      if (b.elements.length <= n || (n > 0 && b.elements[n - 1] !== a.elements[n - 1]) || b.elements[0] !== a.elements[0] && n > 0) return null
+      if (aboveHasContent) return null
+      added = b.elements.slice(n)
+    }
+    return added
+  }
+
   const renderBase = () => {
     s.baseDirty = false
     const canvas = baseRef.current
     const ctx = canvas?.getContext('2d')
     if (!canvas || !ctx) return
+    const { dpr } = s.size
+
+    // Während Zoom/Verschieben: Zwischenbild skalieren statt alle Striche neu zu zeichnen
+    if (s.gesture && s.snapshot) {
+      const v0 = s.snapshot.view
+      const k = s.view.scale / v0.scale
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.fillStyle = '#e8e8ed'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.setTransform(k, 0, 0, k, dpr * (s.view.x - v0.x * k), dpr * (s.view.y - v0.y * k))
+      ctx.drawImage(s.snapshot.canvas, 0, 0)
+      s.rendered = null
+      return
+    }
+
+    const override = s.working ? { layerId: s.activeLayerId, elements: s.working } : undefined
+    const r = s.rendered
+    if (!override && r && r.w === canvas.width && r.h === canvas.height && sameView(r.view, s.view)) {
+      if (r.slide === s.slide) return
+      const added = appendedElements(r.slide, s.slide)
+      if (added) {
+        applyView(ctx)
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(0, 0, SLIDE_WIDTH, SLIDE_HEIGHT)
+        ctx.clip()
+        for (const el of added) drawElement(ctx, el)
+        ctx.restore()
+        s.rendered = { ...r, slide: s.slide }
+        return
+      }
+    }
+
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.fillStyle = '#e8e8ed'
     ctx.fillRect(0, 0, canvas.width, canvas.height)
@@ -123,18 +211,37 @@ export default function SlideCanvas({ strokes, tool, onStrokeEnd, onStrokesRepla
     applyView(ctx)
     ctx.save()
     ctx.shadowColor = 'rgba(0,0,0,0.18)'
-    ctx.shadowBlur = 12 * s.size.dpr
-    ctx.shadowOffsetY = 2 * s.size.dpr
+    ctx.shadowBlur = 12 * dpr
+    ctx.shadowOffsetY = 2 * dpr
     ctx.fillStyle = '#ffffff'
     ctx.fillRect(0, 0, SLIDE_WIDTH, SLIDE_HEIGHT)
     ctx.restore()
 
-    ctx.save()
-    ctx.beginPath()
-    ctx.rect(0, 0, SLIDE_WIDTH, SLIDE_HEIGHT)
-    ctx.clip()
-    for (const stroke of s.working ?? s.strokes) drawStroke(ctx, stroke)
-    ctx.restore()
+    drawSlide(ctx, s.slide, override)
+    s.rendered = override ? null : { slide: s.slide, view: { ...s.view }, w: canvas.width, h: canvas.height }
+  }
+
+  /** Zwischenbild der Basis-Ebene für eine Zoom-/Verschiebe-Geste anlegen */
+  const beginGesture = () => {
+    if (s.gesture) return
+    const canvas = baseRef.current
+    if (!canvas) return
+    if (s.baseDirty) renderBase()
+    let snap = s.snapshot?.canvas
+    if (!snap || snap.width !== canvas.width || snap.height !== canvas.height) {
+      snap = document.createElement('canvas')
+      snap.width = canvas.width
+      snap.height = canvas.height
+    }
+    snap.getContext('2d')!.drawImage(canvas, 0, 0)
+    s.snapshot = { canvas: snap, view: { ...s.view } }
+    s.gesture = true
+  }
+
+  const endGesture = () => {
+    if (!s.gesture) return
+    s.gesture = false
+    invalidate(true, false)
   }
 
   const renderLive = () => {
@@ -193,10 +300,10 @@ export default function SlideCanvas({ strokes, tool, onStrokeEnd, onStrokesRepla
     invalidate()
   }
 
-  // Neu zeichnen, wenn sich die Striche ändern (Rückgängig, neuer Strich)
+  // Neu zeichnen, wenn sich die Slide ändert (neuer Strich, Rückgängig, Slide-Wechsel)
   useLayoutEffect(() => {
     invalidate(true, false)
-  }, [strokes])
+  }, [slide])
 
   useEffect(() => {
     if (fitRequest > 0) fit()
@@ -209,7 +316,11 @@ export default function SlideCanvas({ strokes, tool, onStrokeEnd, onStrokesRepla
       const rect = container.getBoundingClientRect()
       const dpr = window.devicePixelRatio || 1
       s.size = { w: rect.width, h: rect.height, dpr }
-      for (const c of [baseRef.current!, liveRef.current!]) {
+      const base = baseRef.current
+      const live = liveRef.current
+      // Kann nach dem Verlassen des Editors noch einmal feuern
+      if (!base || !live) return
+      for (const c of [base, live]) {
         c.width = Math.round(rect.width * dpr)
         c.height = Math.round(rect.height * dpr)
       }
@@ -282,6 +393,7 @@ export default function SlideCanvas({ strokes, tool, onStrokeEnd, onStrokesRepla
       }
       const midX = (a.x + b.x) / 2
       const midY = (a.y + b.y) / 2
+      beginGesture()
       s.pinch = {
         startDist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
         anchorX: (midX - s.view.x) / s.view.scale,
@@ -314,13 +426,14 @@ export default function SlideCanvas({ strokes, tool, onStrokeEnd, onStrokesRepla
         s.points = [makePoint(e)]
         s.hover = null
         if (s.tool.id === 'eraser') {
-          s.working = s.strokes
+          s.working = activeElements()
           eraseStep(s.points[0], s.points[0])
         }
         // Handballen, der schon aufliegt, wird ab jetzt ignoriert
         s.touches.forEach((t) => (t.ignored = true))
         s.pinch = null
         s.tap = null
+        endGesture()
         invalidate(false, true)
         return
       }
@@ -387,7 +500,7 @@ export default function SlideCanvas({ strokes, tool, onStrokeEnd, onStrokesRepla
         const working = s.working
         s.working = null
         s.eraserPos = null
-        if (!cancelled && working && working !== s.strokes) s.callbacks.onStrokesReplace(working)
+        if (!cancelled && working && working !== activeElements()) s.callbacks.onLayerReplace(working)
         invalidate(true, true)
         return
       }
@@ -418,6 +531,7 @@ export default function SlideCanvas({ strokes, tool, onStrokeEnd, onStrokesRepla
         const tap = s.tap
         s.tap = null
         s.pinch = null
+        endGesture()
         if (!cancelled && tap && !tap.moved && e.timeStamp - tap.startTime < TAP_MAX_MS) {
           if (tap.maxFingers === 2) s.callbacks.onUndo()
           else if (tap.maxFingers === 3) s.callbacks.onRedo()
@@ -425,7 +539,10 @@ export default function SlideCanvas({ strokes, tool, onStrokeEnd, onStrokesRepla
         return
       }
       if (activeTouches().length >= 2) startPinch()
-      else s.pinch = null
+      else {
+        s.pinch = null
+        endGesture()
+      }
     }
 
     const onPointerLeave = (e: PointerEvent) => {
@@ -438,6 +555,9 @@ export default function SlideCanvas({ strokes, tool, onStrokeEnd, onStrokesRepla
     // Trackpad / Mausrad am Computer: Strg + Rad = Zoom, sonst verschieben
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
+      beginGesture()
+      clearTimeout(s.wheelTimer)
+      s.wheelTimer = window.setTimeout(endGesture, 150)
       const r = el.getBoundingClientRect()
       if (e.ctrlKey || e.metaKey) {
         const px = e.clientX - r.left

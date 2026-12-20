@@ -6,6 +6,9 @@
 export const SLIDE_WIDTH = 1920
 export const SLIDE_HEIGHT = 1080
 
+/** Wird bei inkompatiblen Änderungen am Modell erhöht (Migration beim Laden). */
+export const SCHEMA_VERSION = 1
+
 /** Ein Stiftpunkt mit Rohdaten des Apple Pencil. */
 export interface StrokePoint {
   /** x in Slide-Einheiten */
@@ -35,6 +38,38 @@ export interface Stroke {
   /** Deckkraft 0…1 */
   opacity: number
   points: StrokePoint[]
+}
+
+/** Alle Elementarten einer Ebene. Formen, Textboxen und Bilder folgen in M5/M6. */
+export type SlideElement = Stroke
+
+export interface Layer {
+  id: string
+  name: string
+  visible: boolean
+  locked: boolean
+  /** Zeichenreihenfolge: erstes Element liegt unten */
+  elements: SlideElement[]
+}
+
+export type Background = 'white' | 'grid' | 'dots' | 'lines'
+
+export interface Slide {
+  id: string
+  background: Background
+  /** Erste Ebene liegt unten */
+  layers: Layer[]
+}
+
+export interface Presentation {
+  id: string
+  title: string
+  /** Zeitpunkte in ms seit 1970 (Date.now()) */
+  createdAt: number
+  updatedAt: number
+  schemaVersion: number
+  /** Reihenfolge der Slides = Reihenfolge im Array */
+  slides: Slide[]
 }
 
 export function newId(): string {

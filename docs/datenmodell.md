@@ -1,6 +1,6 @@
 # Datenmodell
 
-Stand: Meilenstein 3. Dieses Dokument wird in die native App (Phase 2) übernommen und mit jedem Meilenstein aktualisiert.
+Stand: Meilenstein 4. Dieses Dokument wird in die native App (Phase 2) übernommen und mit jedem Meilenstein aktualisiert.
 Quelle im Code: [`src/model/types.ts`](../src/model/types.ts).
 
 ## Koordinatensystem
@@ -9,6 +9,39 @@ Quelle im Code: [`src/model/types.ts`](../src/model/types.ts).
 - Ursprung oben links, x nach rechts, y nach unten.
 - Alle Positionen und Breiten werden in diesen Einheiten gespeichert – unabhängig von Bildschirmgröße, Pixeldichte und Zoom.
 - Abbildung auf den Bildschirm: `bildschirm = slide × scale + offset` (CSS-Pixel). Zoom und Verschiebung sind reiner Ansichtszustand und werden nicht gespeichert.
+
+## Präsentation (`Presentation`)
+
+| Feld | Typ | Bedeutung |
+| --- | --- | --- |
+| `id` | string (UUID) | eindeutige Kennung |
+| `title` | string | Titel (leer → „Ohne Titel“) |
+| `createdAt`, `updatedAt` | number | Zeitpunkte in ms seit 1970 (`Date.now()`) |
+| `schemaVersion` | number | Version des Datenmodells, derzeit **1**. Beim Laden wird migriert; neuere Versionen werden abgelehnt |
+| `slides` | `Slide[]` | Slides; **Reihenfolge = Reihenfolge im Array** |
+
+## Slide (`Slide`)
+
+| Feld | Typ | Bedeutung |
+| --- | --- | --- |
+| `id` | string (UUID) | eindeutig über alle Präsentationen |
+| `background` | `"white"` \| `"grid"` \| `"dots"` \| `"lines"` | Hintergrundmuster (ab M6 wählbar, bis dahin `white`) |
+| `layers` | `Layer[]` | Ebenen; **erste Ebene liegt unten** |
+
+Format immer 16:9 (1920 × 1080 Einheiten). Neue Slides haben zwei Ebenen: „Hintergrund“ und „Zeichnung“.
+
+## Ebene (`Layer`)
+
+| Feld | Typ | Bedeutung |
+| --- | --- | --- |
+| `id` | string (UUID) | |
+| `name` | string | z. B. „Hintergrund“, „Zeichnung“ |
+| `visible` | boolean | ausgeblendete Ebenen werden nicht gezeichnet, präsentiert oder exportiert |
+| `locked` | boolean | gesperrte Ebenen lassen sich nicht verändern (ab M5) |
+| `elements` | `SlideElement[]` | Elemente; **erstes Element liegt unten** |
+
+`SlideElement` ist derzeit nur `Stroke`; Form, Textbox und Bild folgen in M5/M6 (Unterscheidung über das Feld `type`).
+Gezeichnet wird bis M5 auf der obersten sichtbaren, nicht gesperrten Ebene („Zeichnung“).
 
 ## Strich (`Stroke`)
 
@@ -90,11 +123,60 @@ Testseite mit nachgestellten Pencil-Daten: `npm run dev`, dann `/dev/stroke-test
 
 ## Rückgängig / Wiederholen
 
-- Jede Änderung speichert die Strichliste vorher und nachher (nur Verweise, unveränderliche Striche).
-- Verlauf: bis zu 100 Schritte (Anforderung: mindestens 50). Ein neuer Befehl leert den Wiederholen-Stapel.
+- Die Daten sind unveränderlich: Jede Änderung erzeugt eine neue Präsentation, unveränderte Slides, Ebenen und Elemente werden weiterverwendet (geteilte Verweise).
+- Ein Schritt speichert die Präsentation vorher und nachher sowie die jeweils angezeigte Slide.
+- Verlauf **pro Präsentation**, bis zu 100 Schritte (Anforderung: mindestens 50). Ein neuer Schritt leert den Wiederholen-Stapel. Beim Schließen der Präsentation wird der Verlauf verworfen.
+- Rückgängig-Schritte: neuer Strich, Radierbewegung, Slide hinzufügen/duplizieren/löschen/verschieben, Titel ändern.
 - Bedienung: Knöpfe, Tipp mit zwei Fingern (rückgängig), Tipp mit drei Fingern (wiederholen), am Computer Strg+Z / Strg+Umschalt+Z / Strg+Y.
 - Der Verlauf wird nicht gespeichert.
 
-## Noch nicht umgesetzt
+## Speicherung
 
-Präsentation, Slide, Ebene, Form, Textbox und Bild (siehe [Anforderungen](anforderungen.md#datenmodell-und-speicherung)) folgen ab Meilenstein 4–6. Gespeichert wird ab Meilenstein 4 (IndexedDB); bis dahin gehen Striche beim Neuladen verloren.
+IndexedDB, Datenbank `presentdrawing` (über [Dexie](https://dexie.org)), Version 1:
+
+| Tabelle | Schlüssel / Index | Inhalt |
+| --- | --- | --- |
+| `presentations` | `id`, Index `updatedAt` | Präsentation **ohne** Slide-Inhalte: `id, title, createdAt, updatedAt, schemaVersion, slideIds[]`, `thumbnail` (JPEG-Blob der ersten Slide, 384 px breit) |
+| `slides` | `id`, Index `presentationId` | `{ id, presentationId, slide }` – eine Zeile pro Slide |
+| `meta` | `key` | Einstellungen, z. B. `lastBackupAt` |
+
+- **Automatisch speichern** ca. 1 s nach der letzten Änderung. Es werden nur geänderte Slides geschrieben (Vergleich per Objektverweis), entfernte Slides gelöscht. Das Vorschaubild wird nur neu erzeugt, wenn sich die erste Slide ändert.
+- Beim Verlassen der App (Seite verborgen, `pagehide`) und beim Zurückgehen zur Bibliothek wird sofort gespeichert.
+- Beim ersten Start fordert die App `navigator.storage.persist()` an.
+- Lokal im Browser (`localStorage`), nicht im Backup: Werkzeugeinstellungen, „Meine Farben“, Position der Werkzeugleiste, Slide-Leiste ein/aus.
+
+## Backup-Format
+
+Eine ZIP-Datei (erstellt mit [fflate](https://github.com/101arrowz/fflate)):
+
+```
+manifest.json
+presentations/<id>.json
+images/<id>.<ext>        (ab Meilenstein 6)
+```
+
+`manifest.json`:
+
+```json
+{
+  "format": "presentdrawing-backup",
+  "formatVersion": 1,
+  "schemaVersion": 1,
+  "exportedAt": "2026-12-20T15:00:00.000Z",
+  "presentations": ["<id>", "…"]
+}
+```
+
+`presentations/<id>.json` enthält die vollständige `Presentation` (mit Slides, Ebenen, Elementen) wie oben beschrieben.
+
+- **Export:** alle Präsentationen („Backup sichern“) oder eine einzelne (Kachel-Menü). Ausgabe über das Teilen-Menü (`navigator.share` mit Datei), sonst als Download. Nur ein vollständiges Backup setzt „letztes Backup“.
+- **Import:** prüft `format` und `formatVersion`, migriert jede Präsentation. Bei bereits vorhandener `id`: **Ersetzen**, **Als Kopie anlegen** (durchgehend neue ids, Titel „… (Kopie)“) oder **Überspringen**.
+- **Erinnerung:** Gibt es Präsentationen und ist das letzte vollständige Backup älter als 7 Tage (oder gibt es keines), zeigt die Bibliothek einen Hinweis.
+
+## Leistung
+
+- Zeichenfläche mit zwei Ebenen: Basis (fertige Elemente) und Vorschau (laufender Strich).
+- Neuer Strich: wird nur obendrauf auf die Basis gezeichnet, wenn darüber keine Ebene Inhalt hat.
+- Zoomen/Verschieben: Die Basis wird als Zwischenbild skaliert und erst nach der Geste scharf neu gezeichnet.
+- Gemessen am PC (Chrome, iPad-Auflösung 2732 × 2048), Slide mit 200 gemischten Strichen: neu zeichnen ca. 30–70 ms (Bleistift ist am teuersten), eine geänderte Slide speichern ca. 25 ms, Präsentation mit 20 × 200 Strichen laden ca. 200 ms.
+- Testdaten: Einstellungen → „Testpräsentation 20 × 200 Striche anlegen“.

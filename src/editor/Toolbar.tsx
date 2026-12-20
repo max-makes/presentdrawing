@@ -45,7 +45,7 @@ export default function Toolbar({ state, actions }: { state: ToolState; actions:
     if (!bar || !parent) return p
     const maxX = parent.clientWidth - bar.offsetWidth - 8
     const maxY = parent.clientHeight - bar.offsetHeight - 8
-    return { x: Math.min(Math.max(8, p.x), maxX), y: Math.min(Math.max(60, p.y), maxY) }
+    return { x: Math.min(Math.max(8, p.x), maxX), y: Math.min(Math.max(8, p.y), maxY) }
   }
 
   useEffect(() => {
