@@ -1,0 +1,428 @@
+import { useEffect, useLayoutEffect, useRef } from 'react'
+import { SLIDE_HEIGHT, SLIDE_WIDTH, newId, type Stroke, type StrokePoint } from '../model/types'
+import { drawStroke, outlineToPath, strokeOutline } from './strokeRender'
+
+/** Abbildung Slide-Einheiten → CSS-Pixel: screen = slide * scale + offset */
+interface View {
+  scale: number
+  x: number
+  y: number
+}
+
+interface Props {
+  strokes: Stroke[]
+  color: string
+  width: number
+  onStrokeEnd(stroke: Stroke): void
+  onUndo(): void
+  onRedo(): void
+  /** Wird erhöht, um die Slide neu einzupassen. */
+  fitRequest: number
+}
+
+interface TouchInfo {
+  x: number
+  y: number
+  startX: number
+  startY: number
+  /** Berührung, die während des Zeichnens entstand (Handballen) – wird ignoriert. */
+  ignored: boolean
+}
+
+interface Pinch {
+  startDist: number
+  /** Slide-Punkt unter dem Mittelpunkt der Finger bei Gestenbeginn */
+  anchorX: number
+  anchorY: number
+  startScale: number
+}
+
+interface Tap {
+  startTime: number
+  maxFingers: number
+  moved: boolean
+}
+
+const MIN_SCALE = 0.1
+const MAX_SCALE = 8
+const TAP_MAX_MS = 350
+const TAP_MAX_MOVE = 12
+const FIT_MARGIN = 24
+
+export default function SlideCanvas({ strokes, color, width, onStrokeEnd, onUndo, onRedo, fitRequest }: Props) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const baseRef = useRef<HTMLCanvasElement>(null)
+  const liveRef = useRef<HTMLCanvasElement>(null)
+
+  // Veränderlicher Zustand außerhalb von React, damit Zeichnen keine Re-Renders auslöst.
+  const s = useRef({
+    view: { scale: 1, x: 0, y: 0 } as View,
+    fitted: true,
+    size: { w: 0, h: 0, dpr: 1 },
+    strokes,
+    color,
+    width,
+    callbacks: { onStrokeEnd, onUndo, onRedo },
+    // aktiver Strich
+    penId: -1,
+    penStart: 0,
+    points: [] as StrokePoint[],
+    hover: null as { x: number; y: number } | null,
+    // Finger
+    touches: new Map<number, TouchInfo>(),
+    pinch: null as Pinch | null,
+    tap: null as Tap | null,
+    // Zeichnen planen
+    baseDirty: true,
+    liveDirty: true,
+    frame: 0,
+  }).current
+
+  s.strokes = strokes
+  s.color = color
+  s.width = width
+  s.callbacks = { onStrokeEnd, onUndo, onRedo }
+
+  // ---------- Darstellung ----------
+
+  const schedule = () => {
+    if (s.frame) return
+    s.frame = requestAnimationFrame(() => {
+      s.frame = 0
+      if (s.baseDirty) renderBase()
+      if (s.liveDirty) renderLive()
+    })
+  }
+
+  const applyView = (ctx: CanvasRenderingContext2D) => {
+    const { dpr } = s.size
+    const { scale, x, y } = s.view
+    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * x, dpr * y)
+  }
+
+  const renderBase = () => {
+    s.baseDirty = false
+    const canvas = baseRef.current
+    const ctx = canvas?.getContext('2d')
+    if (!canvas || !ctx) return
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.fillStyle = '#e8e8ed'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+
+    applyView(ctx)
+    ctx.save()
+    ctx.shadowColor = 'rgba(0,0,0,0.18)'
+    ctx.shadowBlur = 12 * s.size.dpr
+    ctx.shadowOffsetY = 2 * s.size.dpr
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, SLIDE_WIDTH, SLIDE_HEIGHT)
+    ctx.restore()
+
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(0, 0, SLIDE_WIDTH, SLIDE_HEIGHT)
+    ctx.clip()
+    for (const stroke of s.strokes) drawStroke(ctx, stroke)
+    ctx.restore()
+  }
+
+  const renderLive = () => {
+    s.liveDirty = false
+    const canvas = liveRef.current
+    const ctx = canvas?.getContext('2d')
+    if (!canvas || !ctx) return
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, canvas.width, canvas.height)
+    applyView(ctx)
+
+    if (s.points.length > 0) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(0, 0, SLIDE_WIDTH, SLIDE_HEIGHT)
+      ctx.clip()
+      ctx.fillStyle = s.color
+      ctx.fill(outlineToPath(strokeOutline({ width: s.width }, s.points, false)))
+      ctx.restore()
+    } else if (s.hover) {
+      // Schwebender Pencil: Kreis in Strichbreite
+      ctx.beginPath()
+      ctx.arc(s.hover.x, s.hover.y, Math.max(s.width / 2, 2 / s.view.scale), 0, Math.PI * 2)
+      ctx.lineWidth = 1.5 / s.view.scale
+      ctx.strokeStyle = 'rgba(0,0,0,0.45)'
+      ctx.stroke()
+    }
+  }
+
+  const invalidate = (base = true, live = true) => {
+    if (base) s.baseDirty = true
+    if (live) s.liveDirty = true
+    schedule()
+  }
+
+  const fit = () => {
+    const { w, h } = s.size
+    if (!w || !h) return
+    const scale = Math.max(
+      MIN_SCALE,
+      Math.min((w - FIT_MARGIN * 2) / SLIDE_WIDTH, (h - FIT_MARGIN * 2) / SLIDE_HEIGHT),
+    )
+    s.view = { scale, x: (w - SLIDE_WIDTH * scale) / 2, y: (h - SLIDE_HEIGHT * scale) / 2 }
+    s.fitted = true
+    invalidate()
+  }
+
+  // Neu zeichnen, wenn sich die Striche ändern (Rückgängig, neuer Strich)
+  useLayoutEffect(() => {
+    invalidate(true, false)
+  }, [strokes])
+
+  useEffect(() => {
+    if (fitRequest > 0) fit()
+  }, [fitRequest])
+
+  // Größe der Zeichenflächen an den Container anpassen
+  useEffect(() => {
+    const container = containerRef.current!
+    const ro = new ResizeObserver(() => {
+      const rect = container.getBoundingClientRect()
+      const dpr = window.devicePixelRatio || 1
+      s.size = { w: rect.width, h: rect.height, dpr }
+      for (const c of [baseRef.current!, liveRef.current!]) {
+        c.width = Math.round(rect.width * dpr)
+        c.height = Math.round(rect.height * dpr)
+      }
+      if (s.fitted) fit()
+      else invalidate()
+    })
+    ro.observe(container)
+    return () => ro.disconnect()
+  }, [])
+
+  // ---------- Eingabe ----------
+
+  useEffect(() => {
+    const el = containerRef.current!
+
+    const toSlide = (clientX: number, clientY: number) => {
+      const r = el.getBoundingClientRect()
+      return {
+        x: (clientX - r.left - s.view.x) / s.view.scale,
+        y: (clientY - r.top - s.view.y) / s.view.scale,
+      }
+    }
+
+    const local = (e: PointerEvent) => {
+      const r = el.getBoundingClientRect()
+      return { x: e.clientX - r.left, y: e.clientY - r.top }
+    }
+
+    const makePoint = (e: PointerEvent): StrokePoint => {
+      const { x, y } = toSlide(e.clientX, e.clientY)
+      // Maus meldet beim Drücken 0,5; ohne Druck (0) einen Mittelwert annehmen
+      const p = e.pointerType === 'pen' ? e.pressure : 0.5
+      return {
+        x: Math.round(x * 100) / 100,
+        y: Math.round(y * 100) / 100,
+        p: Math.round(p * 1000) / 1000,
+        tx: e.tiltX || 0,
+        ty: e.tiltY || 0,
+        t: Math.round(e.timeStamp - s.penStart),
+      }
+    }
+
+    const capture = (e: PointerEvent) => {
+      try {
+        el.setPointerCapture(e.pointerId)
+      } catch {
+        // Zeiger schon beendet – kein Problem
+      }
+    }
+
+    const isDrawingPointer = (e: PointerEvent) => e.pointerType === 'pen' || e.pointerType === 'mouse'
+
+    const activeTouches = () => [...s.touches.values()].filter((t) => !t.ignored)
+
+    const startPinch = () => {
+      const [a, b] = activeTouches()
+      if (!a || !b) {
+        s.pinch = null
+        return
+      }
+      const midX = (a.x + b.x) / 2
+      const midY = (a.y + b.y) / 2
+      s.pinch = {
+        startDist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+        anchorX: (midX - s.view.x) / s.view.scale,
+        anchorY: (midY - s.view.y) / s.view.scale,
+        startScale: s.view.scale,
+      }
+    }
+
+    const updatePinch = () => {
+      const [a, b] = activeTouches()
+      if (!s.pinch || !a || !b) return
+      const midX = (a.x + b.x) / 2
+      const midY = (a.y + b.y) / 2
+      const dist = Math.hypot(a.x - b.x, a.y - b.y)
+      const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, (s.pinch.startScale * dist) / s.pinch.startDist))
+      s.view = { scale, x: midX - s.pinch.anchorX * scale, y: midY - s.pinch.anchorY * scale }
+      s.fitted = false
+      invalidate()
+    }
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (isDrawingPointer(e)) {
+        if (e.pointerType === 'mouse' && e.button !== 0) return
+        if (s.penId !== -1) return
+        e.preventDefault()
+        capture(e)
+        s.penId = e.pointerId
+        s.penStart = e.timeStamp
+        s.points = [makePoint(e)]
+        s.hover = null
+        // Handballen, der schon aufliegt, wird ab jetzt ignoriert
+        s.touches.forEach((t) => (t.ignored = true))
+        s.pinch = null
+        s.tap = null
+        invalidate(false, true)
+        return
+      }
+      if (e.pointerType !== 'touch') return
+      e.preventDefault()
+      capture(e)
+      const pos = local(e)
+      s.touches.set(e.pointerId, { ...pos, startX: pos.x, startY: pos.y, ignored: s.penId !== -1 })
+      if (s.penId !== -1) return
+
+      const count = activeTouches().length
+      if (count === 1 || !s.tap) s.tap = { startTime: e.timeStamp, maxFingers: count, moved: false }
+      else s.tap.maxFingers = Math.max(s.tap.maxFingers, count)
+      if (count >= 2) startPinch()
+    }
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (e.pointerId === s.penId) {
+        const events = e.getCoalescedEvents?.() ?? []
+        for (const ce of events.length ? events : [e]) s.points.push(makePoint(ce))
+        invalidate(false, true)
+        return
+      }
+      if (e.pointerType === 'pen' && s.penId === -1) {
+        // Schweben (Hover) des Pencil
+        s.hover = toSlide(e.clientX, e.clientY)
+        invalidate(false, true)
+        return
+      }
+      const t = s.touches.get(e.pointerId)
+      if (!t) return
+      const pos = local(e)
+      t.x = pos.x
+      t.y = pos.y
+      if (t.ignored) return
+      if (s.tap && Math.hypot(t.x - t.startX, t.y - t.startY) > TAP_MAX_MOVE) s.tap.moved = true
+      if (activeTouches().length >= 2) updatePinch()
+    }
+
+    const finishStroke = (cancelled: boolean) => {
+      // Den pointerup-Punkt nicht übernehmen: Er meldet Druck 0 und liegt auf dem letzten Punkt.
+      const points = s.points
+      s.penId = -1
+      s.points = []
+      if (!cancelled && points.length > 0) {
+        s.callbacks.onStrokeEnd({
+          id: newId(),
+          type: 'stroke',
+          tool: 'pen',
+          color: s.color,
+          width: s.width,
+          opacity: 1,
+          points,
+        })
+      }
+      invalidate(false, true)
+    }
+
+    const onPointerUp = (e: PointerEvent, cancelled = false) => {
+      if (e.pointerId === s.penId) {
+        finishStroke(cancelled)
+        return
+      }
+      const t = s.touches.get(e.pointerId)
+      if (!t) return
+      s.touches.delete(e.pointerId)
+
+      if (s.touches.size === 0) {
+        const tap = s.tap
+        s.tap = null
+        s.pinch = null
+        if (!cancelled && tap && !tap.moved && e.timeStamp - tap.startTime < TAP_MAX_MS) {
+          if (tap.maxFingers === 2) s.callbacks.onUndo()
+          else if (tap.maxFingers === 3) s.callbacks.onRedo()
+        }
+        return
+      }
+      if (activeTouches().length >= 2) startPinch()
+      else s.pinch = null
+    }
+
+    const onPointerLeave = (e: PointerEvent) => {
+      if (e.pointerType === 'pen' && s.penId === -1 && s.hover) {
+        s.hover = null
+        invalidate(false, true)
+      }
+    }
+
+    // Trackpad / Mausrad am Computer: Strg + Rad = Zoom, sonst verschieben
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const r = el.getBoundingClientRect()
+      if (e.ctrlKey || e.metaKey) {
+        const px = e.clientX - r.left
+        const py = e.clientY - r.top
+        const ax = (px - s.view.x) / s.view.scale
+        const ay = (py - s.view.y) / s.view.scale
+        const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, s.view.scale * Math.exp(-e.deltaY * 0.01)))
+        s.view = { scale, x: px - ax * scale, y: py - ay * scale }
+      } else {
+        s.view = { ...s.view, x: s.view.x - e.deltaX, y: s.view.y - e.deltaY }
+      }
+      s.fitted = false
+      invalidate()
+    }
+
+    // iOS: Lupe, Textauswahl und Seitenzoom unterdrücken
+    const prevent = (e: Event) => e.preventDefault()
+    const up = (e: PointerEvent) => onPointerUp(e)
+    const cancel = (e: PointerEvent) => onPointerUp(e, true)
+
+    el.addEventListener('pointerdown', onPointerDown)
+    el.addEventListener('pointermove', onPointerMove)
+    el.addEventListener('pointerup', up)
+    el.addEventListener('pointercancel', cancel)
+    el.addEventListener('pointerleave', onPointerLeave)
+    el.addEventListener('wheel', onWheel, { passive: false })
+    el.addEventListener('touchstart', prevent, { passive: false })
+    el.addEventListener('touchmove', prevent, { passive: false })
+    el.addEventListener('contextmenu', prevent)
+    el.addEventListener('dblclick', prevent)
+    return () => {
+      el.removeEventListener('pointerdown', onPointerDown)
+      el.removeEventListener('pointermove', onPointerMove)
+      el.removeEventListener('pointerup', up)
+      el.removeEventListener('pointercancel', cancel)
+      el.removeEventListener('pointerleave', onPointerLeave)
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('touchstart', prevent)
+      el.removeEventListener('touchmove', prevent)
+      el.removeEventListener('contextmenu', prevent)
+      el.removeEventListener('dblclick', prevent)
+    }
+  }, [])
+
+  return (
+    <div ref={containerRef} className="slide-canvas">
+      <canvas ref={baseRef} />
+      <canvas ref={liveRef} />
+    </div>
+  )
+}
