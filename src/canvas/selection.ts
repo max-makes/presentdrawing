@@ -1,6 +1,6 @@
 import type { Pt, Shape, SlideElement } from '../model/types'
 import { hits } from './erase'
-import { applyAffine, bezierPoint, boundsOf, elementBounds, elementPoints, type Affine } from './shapeGeometry'
+import { applyAffine, bezierPoint, boundsOf, boxContains, boxPoint, boxSize, elementBounds, elementPoints, type Affine } from './shapeGeometry'
 
 /**
  * Auswahl (Lasso und Griffe). Der Auswahlrahmen ist ein evtl. gedrehtes Rechteck in Slide-Einheiten.
@@ -14,8 +14,14 @@ export interface Frame {
   angle: number
 }
 
-/** Achsenparalleler Rahmen um alle Elemente */
+/** Rahmen um alle Elemente: achsenparallel – bei einer einzelnen Textbox bzw. einem Bild mitgedreht */
 export function frameOf(elements: SlideElement[]): Frame {
+  const one = elements.length === 1 ? elements[0] : null
+  if (one && (one.type === 'text' || one.type === 'image')) {
+    const { w, h } = boxSize(one)
+    const c = boxPoint(one, w / 2, h / 2)
+    return { cx: c.x, cy: c.y, w, h, angle: one.rotation }
+  }
   let minX = Infinity
   let minY = Infinity
   let maxX = -Infinity
@@ -92,7 +98,8 @@ export function lassoSelect(elements: SlideElement[], poly: Pt[]): string[] {
 /** Oberstes Element unter dem Punkt (Antippen mit dem Lasso) */
 export function hitElement(elements: SlideElement[], p: Pt, radius: number): SlideElement | null {
   for (let i = elements.length - 1; i >= 0; i--) {
-    if (hits(elements[i], p, p, radius)) return elements[i]
+    const el = elements[i]
+    if (el.type === 'text' || el.type === 'image' ? boxContains(el, p, radius) : hits(el, p, p, radius)) return el
   }
   return null
 }

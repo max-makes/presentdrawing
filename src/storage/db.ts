@@ -26,6 +26,16 @@ export interface SlideRecord {
   slide: Slide
 }
 
+/** Eingefügtes Bild (verkleinert auf höchstens 2560 px Kantenlänge) */
+export interface ImageRecord {
+  id: string
+  blob: Blob
+  /** MIME-Typ: image/jpeg oder image/png */
+  type: string
+  width: number
+  height: number
+}
+
 export interface MetaRecord {
   key: string
   value: unknown
@@ -35,6 +45,7 @@ class PresentdrawingDB extends Dexie {
   presentations!: EntityTable<PresentationRecord, 'id'>
   slides!: EntityTable<SlideRecord, 'id'>
   meta!: EntityTable<MetaRecord, 'key'>
+  images!: EntityTable<ImageRecord, 'id'>
 
   constructor() {
     super('presentdrawing')
@@ -43,6 +54,8 @@ class PresentdrawingDB extends Dexie {
       slides: 'id, presentationId',
       meta: 'key',
     })
+    // Meilenstein 6: Bilder getrennt von den Slides
+    this.version(2).stores({ images: 'id' })
   }
 }
 
@@ -109,6 +122,28 @@ export async function deletePresentation(id: string) {
   await db.transaction('rw', db.presentations, db.slides, async () => {
     await db.slides.where('presentationId').equals(id).delete()
     await db.presentations.delete(id)
+  })
+  await deleteUnusedImages()
+}
+
+/** Ids aller Bilder, auf die eine Slide verweist */
+export function slideImageIds(slide: Slide): string[] {
+  const ids: string[] = []
+  for (const l of slide.layers) for (const e of l.elements) if (e.type === 'image') ids.push(e.imageId)
+  return ids
+}
+
+/**
+ * Bilder löschen, auf die keine Slide mehr verweist. Nur aufrufen, wenn kein Editor offen ist –
+ * dessen Rückgängig-Verlauf kann noch auf entfernte Bilder verweisen.
+ */
+export async function deleteUnusedImages() {
+  await db.transaction('rw', db.slides, db.images, async () => {
+    const used = new Set<string>()
+    await db.slides.each((r) => slideImageIds(r.slide).forEach((id) => used.add(id)))
+    const all = await db.images.toCollection().primaryKeys()
+    const unused = all.filter((id) => !used.has(id))
+    if (unused.length) await db.images.bulkDelete(unused)
   })
 }
 

@@ -953,3 +953,147 @@ button {
     box-shadow: -4px 0 20px rgba(0, 0, 0, 0.12);
   }
 }
+
+/* ---------- Text-Werkzeug ---------- */
+
+.width-btn.size-btn span,
+.width-btn.style-btn {
+  background: transparent;
+  border-radius: 0;
+  color: #1d1d1f;
+  font-size: 17px;
+  font-family: system-ui, -apple-system, sans-serif;
+  line-height: 1;
+}
+
+.width-btn.style-btn.active {
+  background: #ececf0;
+}
+
+.text-editor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 3;
+  transform-origin: 0 0;
+  border: 1.5px dashed #2f5bea;
+  border-radius: 6px;
+  touch-action: none;
+  cursor: move;
+}
+
+.text-editor-input {
+  display: block;
+  margin: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  resize: none;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  cursor: text;
+  touch-action: manipulation;
+}
+
+.text-editor-input::placeholder {
+  color: rgba(60, 60, 67, 0.35);
+}
+
+/* Breitengriff rechts in der Mitte (Trefferfläche 32 px, sichtbarer Punkt 14 px) */
+.text-width-handle {
+  position: absolute;
+  top: 50%;
+  width: 32px;
+  height: 32px;
+  margin-top: -16px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.text-width-handle::after {
+  content: '';
+  position: absolute;
+  left: 9px;
+  top: 9px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1.5px solid #2f5bea;
+  box-sizing: border-box;
+}
+
+/* ---------- Hintergrund-Auswahl ---------- */
+
+.popover-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 20;
+  background: #fff;
+  border-radius: 14px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(0, 0, 0, 0.05);
+  padding: 8px;
+}
+
+.bg-picker {
+  display: grid;
+  grid-template-columns: repeat(4, 76px);
+  gap: 6px;
+}
+
+.bg-option {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 4px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: #1d1d1f;
+  font: inherit;
+  font-size: 13px;
+}
+
+.bg-option.active {
+  background: #ececf0;
+}
+
+.bg-preview {
+  width: 64px;
+  height: 36px;
+  border-radius: 4px;
+  background-color: #fff;
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+.bg-option.active .bg-preview {
+  box-shadow: 0 0 0 2px #2f5bea;
+}
+
+.bg-grid {
+  background-image: linear-gradient(#d5d9e0 1px, transparent 1px), linear-gradient(90deg, #d5d9e0 1px, transparent 1px);
+  background-size: 8px 8px;
+}
+
+.bg-dots {
+  background-image: radial-gradient(circle, #b9bec8 1px, transparent 1.3px);
+  background-size: 8px 8px;
+}
+
+.bg-lines {
+  background-image: linear-gradient(#d5d9e0 1px, transparent 1px);
+  background-size: 8px 8px;
+}
+
+.slide-canvas.text {
+  cursor: text;
+}

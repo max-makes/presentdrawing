@@ -1,6 +1,7 @@
 import type { Presentation, Slide } from '../model/types'
 import { canvasToBlob, renderThumbnail } from '../render/slideRender'
 import { savePresentationDelta } from './db'
+import { ensureSlideImages } from './images'
 
 const DELAY_MS = 1000
 const THUMB_WIDTH = 384
@@ -66,6 +67,7 @@ export class AutoSaver {
       // Vorschaubild nur neu erzeugen, wenn sich die erste Slide geändert hat
       let thumb: Blob | undefined
       if (doc.slides[0] !== before.slides[0] || before === doc) {
+        await ensureSlideImages(doc.slides[0])
         thumb = await canvasToBlob(renderThumbnail(doc.slides[0], THUMB_WIDTH))
       }
       await savePresentationDelta({ ...doc, updatedAt: Date.now() }, changed, removed, thumb)

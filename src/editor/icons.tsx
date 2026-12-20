@@ -192,3 +192,34 @@ export const EditIcon = () => (
     <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
   </svg>
 )
+
+export const TextIcon = () => (
+  <svg {...common}>
+    <path d="M5 6V4h14v2M12 4v16M9 20h6" />
+  </svg>
+)
+
+export const ImageIcon = () => (
+  <svg {...common}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <circle cx="9" cy="10" r="2" />
+    <path d="m21 16-5-5L6 20" />
+  </svg>
+)
+
+export const BackgroundIcon = () => (
+  <svg {...common}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="M3 10h18M3 15h18M9 4v16M15 4v16" strokeWidth={1.25} />
+  </svg>
+)
+
+export const AlignIcon = ({ align }: { align: 'left' | 'center' | 'right' }) => {
+  const short = align === 'left' ? 'M4 10h10M4 18h10' : align === 'center' ? 'M7 10h10M7 18h10' : 'M10 10h10M10 18h10'
+  return (
+    <svg {...common}>
+      <path d="M4 6h16M4 14h16" />
+      <path d={short} />
+    </svg>
+  )
+}

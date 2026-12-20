@@ -1,6 +1,6 @@
 # Datenmodell
 
-Stand: Meilenstein 5. Dieses Dokument wird in die native App (Phase 2) übernommen und mit jedem Meilenstein aktualisiert.
+Stand: Meilenstein 6. Dieses Dokument wird in die native App (Phase 2) übernommen und mit jedem Meilenstein aktualisiert.
 Quelle im Code: [`src/model/types.ts`](../src/model/types.ts).
 
 ## Koordinatensystem
@@ -25,10 +25,16 @@ Quelle im Code: [`src/model/types.ts`](../src/model/types.ts).
 | Feld | Typ | Bedeutung |
 | --- | --- | --- |
 | `id` | string (UUID) | eindeutig über alle Präsentationen |
-| `background` | `"white"` \| `"grid"` \| `"dots"` \| `"lines"` | Hintergrundmuster (ab M6 wählbar, bis dahin `white`) |
+| `background` | `"white"` \| `"grid"` \| `"dots"` \| `"lines"` | Hintergrundmuster: weiß, kariert, Punkte, Linien |
 | `layers` | `Layer[]` | Ebenen; **erste Ebene liegt unten** |
 
-Format immer 16:9 (1920 × 1080 Einheiten). Neue Slides haben zwei Ebenen: „Hintergrund“ und „Zeichnung“.
+Format immer 16:9 (1920 × 1080 Einheiten). Neue Slides haben zwei Ebenen: „Hintergrund“ und „Zeichnung“ und übernehmen den Hintergrund der Slide, nach der sie eingefügt werden.
+
+### Hintergrundmuster
+
+- Wahl pro Slide über den Knopf „Hintergrund“ in der oberen Leiste (ein Rückgängig-Schritt).
+- Fester Rasterabstand **40 Einheiten**. Kariert und Linien: Linien `#d5d9e0`, 1,5 Einheiten breit; Punkte: Radius 2,5, `#c3c8d1`.
+- Das Muster ist kein Element: Es liegt unter allen Ebenen, lässt sich nicht bemalen, radieren oder auswählen. Es wird beim Präsentieren und Exportieren gezeichnet; `drawSlide(…, { background: false })` lässt es weg (Schalter im Export-Dialog, M7).
 
 ## Ebene (`Layer`)
 
@@ -40,7 +46,7 @@ Format immer 16:9 (1920 × 1080 Einheiten). Neue Slides haben zwei Ebenen: „Hi
 | `locked` | boolean | gesperrte Ebenen lassen sich nicht verändern und nicht mit dem Lasso auswählen |
 | `elements` | `SlideElement[]` | Elemente; **erstes Element liegt unten** |
 
-`SlideElement` ist `Stroke` oder `Shape`; Textbox und Bild folgen in M6 (Unterscheidung über das Feld `type`).
+`SlideElement` ist `Stroke`, `Shape`, `TextBox` oder `ImageElement` (Unterscheidung über das Feld `type`).
 
 - Höchstens **10 Ebenen** pro Slide, mindestens eine.
 - Gezeichnet, radiert und mit dem Lasso ausgewählt wird nur auf der **aktiven Ebene**. Sie wird im Ebenen-Panel gewählt (pro Slide, nur für die laufende Sitzung, nicht gespeichert). Ohne Wahl gilt die oberste sichtbare, nicht gesperrte Ebene.
@@ -111,6 +117,7 @@ Gemeinsam: `size = width`, `simulatePressure = false` (echter Pencil-Druck).
 | Stift | 4 · 8 · 16 | 1–40 | Schwarz, 8 |
 | Marker | 16 · 28 · 48 | 6–96 | Gelb, 28 |
 | Bleistift | 3 · 6 · 10 | 1–24 | Schwarz, 6 |
+| Text (Schriftgröße) | 36 · 56 · 88 | 12–240 | Schwarz, 56, links |
 | Radierer (Durchmesser) | 12 · 32 · 80 | 4–200 | 32, Modus „ganzer Strich“ |
 
 Standardfarben: `#1d1d1f #8e8e93 #ffffff #e5484d #f76b15 #ffc53d #30a46c #2f5bea #8e4ec6 #a1662f`.
@@ -141,6 +148,54 @@ Werkzeugeinstellungen und „Meine Farben“ (bis zu 12 eigene Farben, erst nach
 
 Darstellung: Linie mit runden Enden und Ecken; Bleistift-Formen mit Körnung wie der Bleistift (feste Stufe 0,75).
 
+## Textbox (`TextBox`)
+
+| Feld | Typ | Bedeutung |
+| --- | --- | --- |
+| `id` | string (UUID) | |
+| `type` | `"text"` | |
+| `x`, `y` | number | linke obere Ecke; Drehpunkt |
+| `width` | number | Breite; der Text wird darauf umbrochen |
+| `rotation` | number | Drehung in Radiant um (x, y) |
+| `text` | string | Text, Zeilenumbrüche als `\n` |
+| `fontSize` | number | Schriftgröße in Slide-Einheiten |
+| `color` | string | `#rrggbb` |
+| `bold`, `italic` | boolean | |
+| `align` | `"left"` \| `"center"` \| `"right"` | Ausrichtung |
+
+- Die **Höhe wird nicht gespeichert**: Sie ergibt sich aus dem Umbruch (Zeilenhöhe 1,25 × Schriftgröße, mindestens eine Zeile).
+- Schrift: Systemschrift des Geräts (`system-ui, -apple-system, …`, auf dem iPad San Francisco); fett = 700.
+- Umbruch: an Leerzeichen; ein zu langes Wort wird zeichenweise umbrochen; Leerzeichen am Zeilenende zählen nicht zur Breite (wie im Eingabefeld).
+- Formatierung gilt immer für die ganze Textbox.
+- Die KI-Funktion „Text aus Handschrift“ (M8) erzeugt Textboxen dieses Formats.
+
+### Bearbeiten
+
+- Werkzeug **Text**: Antippen (Stift, Maus oder ein Finger) legt an der Stelle eine Textbox an (Breite 720, am rechten Rand verkürzt bzw. nach links gerückt) oder öffnet die angetippte. Antippen außerhalb, Werkzeugwechsel, Slide- oder Ebenenwechsel und Antippen der übrigen Leisten beenden die Bearbeitung.
+- Eingabe in ein echtes Textfeld (`<textarea>`) über der Slide – mit Tastatur oder dem Pencil über **Scribble**. Es folgt Zoom, Verschieben und Drehung; die Textbox selbst wird währenddessen nicht auf die Zeichenfläche gezeichnet.
+- Werkzeugleiste: Farbe (Palette inkl. eigener Farben), Schriftgröße (36 · 56 · 88, frei 12–240 im Panel), fett, kursiv, Ausrichtung (links → Mitte → rechts). Änderungen gelten für die bearbeitete Textbox und neue Textboxen; beim Öffnen einer Textbox übernimmt die Leiste deren Format. Die Leiste nimmt dem Textfeld den Fokus nicht.
+- Rahmen ziehen = verschieben, runder Griff rechts = Breite (mindestens 80).
+- Übernommen wird beim Beenden als **ein** Rückgängig-Schritt; Leerzeichen am Ende entfallen. **Leere Textboxen werden gelöscht** (neue gar nicht erst angelegt).
+- Standard: Schwarz, 56, normal, links.
+
+## Bild (`ImageElement`)
+
+| Feld | Typ | Bedeutung |
+| --- | --- | --- |
+| `id` | string (UUID) | |
+| `type` | `"image"` | |
+| `x`, `y` | number | linke obere Ecke; Drehpunkt |
+| `width`, `height` | number | Größe auf der Slide |
+| `rotation` | number | Drehung in Radiant um (x, y) |
+| `imageId` | string (UUID) | Verweis auf das gespeicherte Bild (Tabelle `images`) |
+
+- Einfügen über den Knopf „Bild einfügen“: Dateiauswahl für **JPEG und PNG** (iPad: Fotos-Mediathek, Kamera oder Dateien-App).
+- Gespeichert wird das Bild auf höchstens **2560 px** Kantenlänge verkleinert (JPEG Qualität 0,9 bzw. PNG mit Transparenz); kleinere Bilder unverändert.
+- Platziert in der Mitte der aktiven Ebene, höchstens halbe Slide-Breite (960) und 80 % der Höhe, nie vergrößert; danach ausgewählt.
+- Verschieben, proportional skalieren und drehen über die Auswahlgriffe (Finger oder Lasso).
+- Mehrere Bild-Elemente können auf dasselbe gespeicherte Bild verweisen (Duplizieren, Kopie einer Präsentation).
+- Solange ein Bild noch lädt oder fehlt, zeigt die Slide einen grauen Platzhalter.
+
 ## Formen-Erkennung
 
 Ohne KI, im Gerät (`src/canvas/shapeRecognize.ts`). Ausgelöst durch
@@ -168,18 +223,19 @@ Testseite: `npm run dev`, dann `/dev/shape-test.html`.
 
 ## Lasso und Auswahl
 
-- Freie Linie auf der aktiven Ebene; ausgewählt wird jedes Element, von dem mindestens **50 %** der Punkte (bei Formen: Umrisspunkte) innerhalb liegen. Kurzes Antippen wählt das oberste Element unter dem Stift.
+- Freie Linie auf der aktiven Ebene; ausgewählt wird jedes Element, von dem mindestens **50 %** der Punkte (bei Formen: Umrisspunkte; bei Textboxen und Bildern ein Raster von 7 × 7 Punkten über die Fläche) innerhalb liegen. Kurzes Antippen wählt das oberste Element unter dem Stift (Textbox und Bild: irgendwo auf der Fläche).
+- Eine einzelne Textbox bzw. ein einzelnes Bild zeigt einen mitgedrehten Rahmen.
 - Auswahlrahmen mit Griffen: Ecken **skalieren proportional** (gegenüberliegende Ecke bleibt fest), runder Griff oben **dreht** (Einrasten auf 45°-Schritte ±3°), Ziehen im Rahmen **verschiebt**.
 - Einzelne Form: statt der Eckgriffe die Formgriffe – Endpunkte (Linie, Pfeil), Ecken (Rechteck bleibt rechtwinklig, gegenüberliegende Ecke fest; Dreieck frei), Achsenenden (Ellipse, symmetrisch um die Mitte). Gebogener Pfeil: zwei Endgriffe (die Kurve dreht und streckt sich mit, das andere Ende bleibt fest) und zwei Griffe **auf der Kurve** bei t = 1/3 und 2/3 – die Kontrollpunkte werden so berechnet, dass die Kurve durch beide Griffe läuft.
-- Menü: **Duplizieren** (Kopie um 30 Einheiten versetzt, wird ausgewählt), **Farbe** (Standard- und eigene Farben), **Löschen**.
+- Menü: **Duplizieren** (Kopie um 30 Einheiten versetzt, wird ausgewählt), **Farbe** (Standard- und eigene Farben; Bilder bleiben unverändert, bei reiner Bildauswahl ausgeblendet), **Löschen**.
 - Verändern geht mit **einem Finger** (Finger auf Rahmen oder Griff, in jedem Werkzeug) und im Lasso-Werkzeug auch mit dem Stift. Ein zweiter Finger bricht ab und zoomt stattdessen. Mit Zeichenwerkzeugen zeichnet der Stift immer – auch auf Griffen, damit z. B. eine Pfeilspitze direkt am Ende der eben erkannten Linie beginnen kann.
 - Antippen außerhalb (Stift oder ein Finger) und Werkzeugwechsel heben die Auswahl auf.
-- Skalieren ändert bei Strichen Punkte und `width`; bei Formen Geometrie und `width`. Druck und Neigung bleiben.
+- Skalieren ändert bei Strichen Punkte und `width`; bei Formen Geometrie und `width`; bei Textboxen `width` und `fontSize`; bei Bildern `width` und `height`. Drehen addiert bei Textbox und Bild zu `rotation`. Druck und Neigung bleiben.
 - Jede Veränderung ist **ein** Rückgängig-Schritt.
 
 ## Radierer
 
-Der Radierer erzeugt keine eigenen Elemente, sondern verändert die Elementliste der aktiven Ebene. Eine Radierbewegung (Aufsetzen bis Absetzen) ist **ein** Rückgängig-Schritt. **Formen** werden in beiden Modi als Ganzes gelöscht.
+Der Radierer erzeugt keine eigenen Elemente, sondern verändert die Elementliste der aktiven Ebene. Eine Radierbewegung (Aufsetzen bis Absetzen) ist **ein** Rückgängig-Schritt. **Formen** werden in beiden Modi als Ganzes gelöscht. **Textboxen und Bilder** radiert der Radierer nicht – sie werden über die Auswahl gelöscht.
 
 - **Ganzen Strich löschen:** Ein Strich wird entfernt, sobald die Radiererbewegung ihm näher als `radius + width/2` kommt (Strecke-zu-Strecke-Abstand, auch bei schnellen Bewegungen).
 - **Teile wegradieren:** Die Punkte des Strichs werden verdichtet (Abstand ≤ radius/3, Werte linear interpoliert). Punkte näher als `radius + 0,3 · width` entfallen; der Strich wird an diesen Stellen in neue Striche geteilt (neue `id`, gleiche Eigenschaften). Teile mit weniger als 2 Punkten entfallen.
@@ -191,22 +247,25 @@ Testseite mit nachgestellten Pencil-Daten: `npm run dev`, dann `/dev/stroke-test
 - Die Daten sind unveränderlich: Jede Änderung erzeugt eine neue Präsentation, unveränderte Slides, Ebenen und Elemente werden weiterverwendet (geteilte Verweise).
 - Ein Schritt speichert die Präsentation vorher und nachher sowie die jeweils angezeigte Slide.
 - Verlauf **pro Präsentation**, bis zu 100 Schritte (Anforderung: mindestens 50). Ein neuer Schritt leert den Wiederholen-Stapel. Beim Schließen der Präsentation wird der Verlauf verworfen.
-- Rückgängig-Schritte: neuer Strich oder neue Form, Radierbewegung, Auswahl verschieben/skalieren/drehen/duplizieren/umfärben/löschen, Formgriffe, Ebenen-Änderungen, Slide hinzufügen/duplizieren/löschen/verschieben, Titel ändern.
+- Rückgängig-Schritte: neuer Strich oder neue Form, Textbox übernehmen, Bild einfügen, Hintergrund ändern, Radierbewegung, Auswahl verschieben/skalieren/drehen/duplizieren/umfärben/löschen, Formgriffe, Ebenen-Änderungen, Slide hinzufügen/duplizieren/löschen/verschieben, Titel ändern.
 - Bedienung: Knöpfe, Tipp mit zwei Fingern (rückgängig), Tipp mit drei Fingern (wiederholen), am Computer Strg+Z / Strg+Umschalt+Z / Strg+Y.
 - Der Verlauf wird nicht gespeichert.
 
 ## Speicherung
 
-IndexedDB, Datenbank `presentdrawing` (über [Dexie](https://dexie.org)), Version 1:
+IndexedDB, Datenbank `presentdrawing` (über [Dexie](https://dexie.org)), Version 2:
 
 | Tabelle | Schlüssel / Index | Inhalt |
 | --- | --- | --- |
 | `presentations` | `id`, Index `updatedAt` | Präsentation **ohne** Slide-Inhalte: `id, title, createdAt, updatedAt, schemaVersion, slideIds[]`, `thumbnail` (JPEG-Blob der ersten Slide, 384 px breit) |
 | `slides` | `id`, Index `presentationId` | `{ id, presentationId, slide }` – eine Zeile pro Slide |
 | `meta` | `key` | Einstellungen, z. B. `lastBackupAt` |
+| `images` | `id` | `{ id, blob, type, width, height }` – Bilder getrennt von den Slides (ab Version 2) |
 
 - **Automatisch speichern** ca. 1 s nach der letzten Änderung. Es werden nur geänderte Slides geschrieben (Vergleich per Objektverweis), entfernte Slides gelöscht. Das Vorschaubild wird nur neu erzeugt, wenn sich die erste Slide ändert.
 - Beim Verlassen der App (Seite verborgen, `pagehide`) und beim Zurückgehen zur Bibliothek wird sofort gespeichert.
+- Bilder werden beim Zeichnen einmal dekodiert (`ImageBitmap`) und beim Verlassen des Editors freigegeben.
+- Bilder, auf die keine Slide mehr verweist, löscht die App beim Öffnen der Bibliothek und beim Löschen einer Präsentation (nicht während der Bearbeitung – der Rückgängig-Verlauf kann sie noch brauchen).
 - Beim ersten Start fordert die App `navigator.storage.persist()` an.
 - Lokal im Browser (`localStorage`), nicht im Backup: Werkzeugeinstellungen, „Meine Farben“, Position der Werkzeugleiste, Slide-Leiste und Ebenen-Panel ein/aus.
 
@@ -217,7 +276,7 @@ Eine ZIP-Datei (erstellt mit [fflate](https://github.com/101arrowz/fflate)):
 ```
 manifest.json
 presentations/<id>.json
-images/<id>.<ext>        (ab Meilenstein 6)
+images/<id>.jpg | .png   (ab Meilenstein 6, unkomprimiert abgelegt)
 ```
 
 `manifest.json`:
@@ -228,14 +287,16 @@ images/<id>.<ext>        (ab Meilenstein 6)
   "formatVersion": 1,
   "schemaVersion": 1,
   "exportedAt": "2026-12-20T15:00:00.000Z",
-  "presentations": ["<id>", "…"]
+  "presentations": ["<id>", "…"],
+  "images": { "<imageId>": { "type": "image/jpeg", "width": 2560, "height": 1920 } }
 }
 ```
 
 `presentations/<id>.json` enthält die vollständige `Presentation` (mit Slides, Ebenen, Elementen) wie oben beschrieben.
 
 - **Export:** alle Präsentationen („Backup sichern“) oder eine einzelne (Kachel-Menü). Ausgabe über das Teilen-Menü (`navigator.share` mit Datei), sonst als Download. Nur ein vollständiges Backup setzt „letztes Backup“.
-- **Import:** prüft `format` und `formatVersion`, migriert jede Präsentation. Bei bereits vorhandener `id`: **Ersetzen**, **Als Kopie anlegen** (durchgehend neue ids, Titel „… (Kopie)“) oder **Überspringen**.
+- **Export** enthält alle Bilder, auf die die exportierten Präsentationen verweisen; `images` fehlt in älteren Backups.
+- **Import:** prüft `format` und `formatVersion`, migriert jede Präsentation und übernimmt deren Bilder (gleiche Bild-ids; fehlende Bilder erscheinen als Platzhalter). Bei bereits vorhandener `id`: **Ersetzen**, **Als Kopie anlegen** (durchgehend neue ids, Titel „… (Kopie)“) oder **Überspringen**.
 - **Erinnerung:** Gibt es Präsentationen und ist das letzte vollständige Backup älter als 7 Tage (oder gibt es keines), zeigt die Bibliothek einen Hinweis.
 
 ## Leistung

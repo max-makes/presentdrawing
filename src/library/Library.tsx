@@ -12,6 +12,7 @@ import {
 import {
   META_LAST_BACKUP,
   deletePresentation,
+  deleteUnusedImages,
   duplicatePresentation,
   getMeta,
   listPresentations,
@@ -38,6 +39,8 @@ export default function Library({ onOpen }: { onOpen(id: string): void }) {
 
   useEffect(() => {
     void reload()
+    // Bilder ohne Verweis aufräumen (kein Editor offen, also kein Rückgängig-Verlauf mehr)
+    deleteUnusedImages().catch((e) => console.error('Aufräumen der Bilder fehlgeschlagen', e))
   }, [])
 
   const create = async () => {
@@ -113,7 +116,7 @@ export default function Library({ onOpen }: { onOpen(id: string): void }) {
         })
       }
       if (!mode) continue
-      await runBusy(`„${p.title}“ wird eingelesen …`, () => importPresentation(p, mode))
+      await runBusy(`„${p.title}“ wird eingelesen …`, () => importPresentation(p, mode, content.images))
       imported++
     }
     await reload()

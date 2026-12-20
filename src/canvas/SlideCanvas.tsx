@@ -1,10 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import {
-  SLIDE_HEIGHT, SLIDE_WIDTH, newId,
-  type Pt, type Shape, type ShapeGeometry, type Slide, type SlideElement, type StrokePoint, type StrokeTool,
+  SLIDE_HEIGHT, SLIDE_WIDTH, isDrawn, newId,
+  type DrawnElement, type Pt, type Shape, type ShapeGeometry, type Slide, type SlideElement, type StrokePoint, type StrokeTool, type TextBox,
 } from '../model/types'
 import { drawElement, drawSlide } from '../render/slideRender'
-import type { ActiveTool } from '../editor/tools'
+import { TEXT_FONT_FAMILY, TEXT_LINE_HEIGHT } from '../render/textLayout'
+import { ensureSlideImages, slideImagesReady } from '../storage/images'
+import type { ActiveTool, TextToolSettings } from '../editor/tools'
 import { MARKER_OPACITY } from '../editor/tools'
 import { DuplicateIcon, TrashIcon } from '../editor/icons'
 import { erasePartial, eraseWholeStrokes } from './erase'
@@ -12,7 +15,7 @@ import {
   dragShapeHandle, frameCorners, frameOf, frameToSlide, hitElement, lassoSelect, shapeHandles, slideToFrame,
   transformFrame, type Frame,
 } from './selection'
-import { IDENTITY, boundsOf, similarity, transformElement, type Affine } from './shapeGeometry'
+import { IDENTITY, boundsOf, boxContains, similarity, transformElement, type Affine } from './shapeGeometry'
 import { matchArrowHead, recognizeShape, shapeTargets, strokeTargets, type HeadTarget } from './shapeRecognize'
 import { drawLiveStroke } from './strokeRender'
 
@@ -35,6 +38,12 @@ interface Props {
   onElementAdd(element: SlideElement): void
   /** Neue Elementliste der aktiven Ebene (Radieren, Auswahl verändern; ein Rückgängig-Schritt) */
   onLayerReplace(elements: SlideElement[]): void
+  /** Elementliste einer bestimmten Ebene ändern (Textbox übernehmen, auch nach Slide-Wechsel) */
+  onLayerUpdate(slideId: string, layerId: string, fn: (elements: SlideElement[]) => SlideElement[]): void
+  /** Bearbeitung einer vorhandenen Textbox beginnt: Werkzeugleiste zeigt deren Format */
+  onTextStyle(style: Partial<TextToolSettings>): void
+  /** Diese Elemente der aktiven Ebene auswählen (z. B. neu eingefügtes Bild); token löst die Auswahl aus */
+  selectRequest: { ids: string[]; token: number } | null
   onHint(message: string): void
   onUndo(): void
   onRedo(): void
@@ -79,6 +88,11 @@ const HANDLE_R = 7
 const HANDLE_HIT = 22
 const ROTATE_OFFSET = 36
 const SELECT_COLOR = '#2f5bea'
+/** Rand der Textbox beim Bearbeiten (CSS-Pixel): hier wird die Box verschoben */
+const TEXT_PAD = 14
+/** Breite neuer Textboxen in Slide-Einheiten */
+const TEXT_DEFAULT_WIDTH = 720
+const TEXT_MIN_WIDTH = 80
 
 function opacityOf(tool: ActiveTool) {
   return tool.id === 'marker' ? MARKER_OPACITY : 1
@@ -131,10 +145,28 @@ interface Manip {
   edited: Shape | null
 }
 
+function sameText(a: TextBox, b: TextBox) {
+  return (
+    a.text === b.text && a.x === b.x && a.y === b.y && a.width === b.width && a.rotation === b.rotation &&
+    a.fontSize === b.fontSize && a.color === b.color && a.bold === b.bold && a.italic === b.italic && a.align === b.align
+  )
+}
+
+/** Textbox, die gerade bearbeitet wird */
+interface TextEdit {
+  slideId: string
+  layerId: string
+  el: TextBox
+  /** vorhandene Textbox vor der Bearbeitung (null = neu) */
+  original: TextBox | null
+}
+
 interface MenuPos {
   x: number
   y: number
   count: number
+  /** Auswahl enthält etwas Umfärbbares (nicht nur Bilder) */
+  colorable: boolean
 }
 
 /** Was zuletzt auf die Basis-Ebene gezeichnet wurde – für schnelles Nachzeichnen. */
@@ -153,6 +185,9 @@ export default function SlideCanvas({
   colors,
   onElementAdd,
   onLayerReplace,
+  onLayerUpdate,
+  onTextStyle,
+  selectRequest,
   onHint,
   onUndo,
   onRedo,
@@ -161,6 +196,9 @@ export default function SlideCanvas({
   const containerRef = useRef<HTMLDivElement>(null)
   const baseRef = useRef<HTMLCanvasElement>(null)
   const liveRef = useRef<HTMLCanvasElement>(null)
+  const editorRef = useRef<HTMLDivElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const [editing, setEditing] = useState<TextEdit | null>(null)
   const [menu, setMenu] = useState<MenuPos | null>(null)
   const [colorsOpen, setColorsOpen] = useState(false)
 
@@ -173,7 +211,11 @@ export default function SlideCanvas({
     activeLayerId,
     layerBlocked,
     tool,
-    callbacks: { onElementAdd, onLayerReplace, onHint, onUndo, onRedo },
+    callbacks: { onElementAdd, onLayerReplace, onLayerUpdate, onTextStyle, onHint, onUndo, onRedo },
+    /** Textbox in Bearbeitung */
+    editing: null as TextEdit | null,
+    /** Stift-/Mausdruck im Text-Werkzeug (Antippen erkennen) */
+    textDown: null as { id: number; x: number; y: number } | null,
     menu: null as MenuPos | null,
     sel: null as Selection | null,
     manip: null as Manip | null,
@@ -217,7 +259,7 @@ export default function SlideCanvas({
   s.activeLayerId = activeLayerId
   s.layerBlocked = layerBlocked
   s.tool = tool
-  s.callbacks = { onElementAdd, onLayerReplace, onHint, onUndo, onRedo }
+  s.callbacks = { onElementAdd, onLayerReplace, onLayerUpdate, onTextStyle, onHint, onUndo, onRedo }
 
   const activeElements = () => s.slide.layers.find((l) => l.id === s.activeLayerId)?.elements ?? []
 
@@ -285,8 +327,9 @@ export default function SlideCanvas({
     }
 
     const override = s.working ? { layerId: s.activeLayerId, elements: s.working } : undefined
+    const hideId = s.editing?.el.id ?? null
     const r = s.rendered
-    if (!override && r && r.w === canvas.width && r.h === canvas.height && sameView(r.view, s.view)) {
+    if (!override && !hideId && r && r.w === canvas.width && r.h === canvas.height && sameView(r.view, s.view)) {
       if (r.slide === s.slide) return
       const added = appendedElements(r.slide, s.slide)
       if (added) {
@@ -315,8 +358,8 @@ export default function SlideCanvas({
     ctx.fillRect(0, 0, SLIDE_WIDTH, SLIDE_HEIGHT)
     ctx.restore()
 
-    drawSlide(ctx, s.slide, override)
-    s.rendered = override ? null : { slide: s.slide, view: { ...s.view }, w: canvas.width, h: canvas.height }
+    drawSlide(ctx, s.slide, { override, hideId })
+    s.rendered = override || hideId ? null : { slide: s.slide, view: { ...s.view }, w: canvas.width, h: canvas.height }
   }
 
   /** Zwischenbild der Basis-Ebene für eine Zoom-/Verschiebe-Geste anlegen */
@@ -344,6 +387,7 @@ export default function SlideCanvas({
 
   const renderLive = () => {
     s.liveDirty = false
+    positionEditor()
     const canvas = liveRef.current
     const ctx = canvas?.getContext('2d')
     if (!canvas || !ctx) return
@@ -357,7 +401,7 @@ export default function SlideCanvas({
     // gibt es nichts zum Abdunkeln – daher mischt der Browser die Ebene selbst per „darken“ auf die Slide.
     const pencilLive =
       (t.id === 'pencil' && s.points.length > 0) ||
-      (m !== null && m.originals.some((e) => e.tool === 'pencil'))
+      (m !== null && m.originals.some((e) => isDrawn(e) && e.tool === 'pencil'))
     const blend = pencilLive ? 'darken' : 'normal'
     if (canvas.style.mixBlendMode !== blend) canvas.style.mixBlendMode = blend
 
@@ -386,7 +430,7 @@ export default function SlideCanvas({
     drawSelection(ctx)
     updateMenu()
     // Kreis in Strichbreite: beim Radieren und wenn der Pencil schwebt
-    const ring = s.eraserPos ?? (s.points.length === 0 && s.tool.id !== 'lasso' ? s.hover : null)
+    const ring = s.eraserPos ?? (s.points.length === 0 && s.tool.id !== 'lasso' && s.tool.id !== 'text' ? s.hover : null)
     if (ring) {
       const w = s.penId !== -1 ? t.width : s.tool.width
       ctx.beginPath()
@@ -497,10 +541,11 @@ export default function SlideCanvas({
         x: Math.round(Math.max(120, Math.min(s.size.w - 120, cx))),
         y: Math.round(Math.max(8, Math.min(s.size.h - 60, y))),
         count: s.sel!.ids.size,
+        colorable: selectedElements().some((e) => e.type !== 'image'),
       }
     }
     const cur = s.menu
-    if (next?.x === cur?.x && next?.y === cur?.y && next?.count === cur?.count) return
+    if (next?.x === cur?.x && next?.y === cur?.y && next?.count === cur?.count && next?.colorable === cur?.colorable) return
     s.menu = next
     setMenu(next)
   }
@@ -571,8 +616,147 @@ export default function SlideCanvas({
   }
 
   const recolorSelection = (color: string) => {
-    replaceSelected((el) => ({ ...el, color }), s.sel?.frame)
+    replaceSelected((el) => (el.type === 'image' ? el : { ...el, color }), s.sel?.frame)
     setColorsOpen(false)
+  }
+
+  // ---------- Textboxen ----------
+
+  const textStyleOf = (t: ActiveTool) => ({
+    color: t.color, fontSize: t.width, bold: t.text.bold, italic: t.text.italic, align: t.text.align,
+  })
+
+  const clientToSlide = (clientX: number, clientY: number): Pt => {
+    const r = containerRef.current!.getBoundingClientRect()
+    return { x: (clientX - r.left - s.view.x) / s.view.scale, y: (clientY - r.top - s.view.y) / s.view.scale }
+  }
+
+  /** Eingabefeld genau über die Textbox legen; folgt Zoom und Verschieben */
+  const positionEditor = () => {
+    const ed = s.editing
+    const wrap = editorRef.current
+    const ta = textareaRef.current
+    if (!ed || !wrap || !ta) return
+    const { scale, x, y } = s.view
+    const el = ed.el
+    wrap.style.transform =
+      `translate(${el.x * scale + x}px, ${el.y * scale + y}px) rotate(${el.rotation}rad) translate(${-TEXT_PAD}px, ${-TEXT_PAD}px)`
+    ta.style.width = `${el.width * scale}px`
+    ta.style.fontSize = `${el.fontSize * scale}px`
+    // Höhe wächst mit dem Text
+    ta.style.height = '0px'
+    ta.style.height = `${Math.max(ta.scrollHeight, el.fontSize * TEXT_LINE_HEIGHT * scale)}px`
+  }
+
+  const updateText = (patch: Partial<TextBox>) => {
+    const ed = s.editing
+    if (!ed) return
+    const next = { ...ed, el: { ...ed.el, ...patch } }
+    s.editing = next
+    setEditing(next)
+    invalidate(false, true)
+  }
+
+  /** Bearbeitung beenden: als ein Rückgängig-Schritt übernehmen; leere Textboxen werden gelöscht */
+  const commitText = () => {
+    const ed = s.editing
+    if (!ed) return
+    s.editing = null
+    setEditing(null)
+    textareaRef.current?.blur()
+    const el: TextBox = { ...ed.el, text: ed.el.text.replace(/\s+$/, '') }
+    const empty = el.text.trim() === ''
+    const o = ed.original
+    const update = s.callbacks.onLayerUpdate
+    if (o) {
+      if (empty) update(ed.slideId, ed.layerId, (els) => els.filter((e) => e.id !== o.id))
+      else if (!sameText(o, el)) update(ed.slideId, ed.layerId, (els) => els.map((e) => (e.id === o.id ? el : e)))
+    } else if (!empty) {
+      update(ed.slideId, ed.layerId, (els) => [...els, el])
+    }
+    s.rendered = null
+    invalidate()
+  }
+
+  const beginText = (el: TextBox, original: TextBox | null) => {
+    commitText()
+    clearSelection()
+    const ed: TextEdit = { slideId: s.slide.id, layerId: s.activeLayerId, el, original }
+    s.editing = ed
+    // Sofort rendern und fokussieren – iPadOS öffnet die Tastatur nur direkt im Ereignis des Antippens
+    flushSync(() => setEditing(ed))
+    positionEditor()
+    const ta = textareaRef.current
+    if (ta) {
+      ta.focus({ preventScroll: true })
+      ta.setSelectionRange(ta.value.length, ta.value.length)
+    }
+    if (original) {
+      s.callbacks.onTextStyle({ color: el.color, width: el.fontSize, bold: el.bold, italic: el.italic, align: el.align })
+    }
+    s.rendered = null
+    invalidate()
+  }
+
+  /** Antippen im Text-Werkzeug: Textbox bearbeiten, neue anlegen oder Bearbeitung beenden */
+  const textTap = (p: Pt) => {
+    if (s.layerBlocked) {
+      s.callbacks.onHint(s.layerBlocked)
+      return
+    }
+    const els = activeElements()
+    let hit: TextBox | null = null
+    for (let i = els.length - 1; i >= 0 && !hit; i--) {
+      const e = els[i]
+      if (e.type === 'text' && boxContains(e, p, 8 / s.view.scale)) hit = e
+    }
+    if (s.editing) {
+      if (hit && hit.id !== s.editing.el.id) beginText(hit, hit)
+      else commitText()
+      return
+    }
+    if (hit) {
+      beginText(hit, hit)
+      return
+    }
+    const st = textStyleOf(s.tool)
+    const maxRight = SLIDE_WIDTH - 24
+    let x = p.x
+    let width = TEXT_DEFAULT_WIDTH
+    if (x + width > maxRight) width = Math.max(240, maxRight - x)
+    if (x + width > maxRight) x = Math.max(0, maxRight - width)
+    const y = p.y - (st.fontSize * TEXT_LINE_HEIGHT) / 2
+    beginText({ id: newId(), type: 'text', x, y, width, rotation: 0, text: '', ...st }, null)
+  }
+
+  /** Rahmen ziehen (verschieben) oder Breitengriff ziehen */
+  const frameDrag = useRef<{ id: number; kind: 'move' | 'width'; start: Pt; el0: TextBox } | null>(null)
+  const onFrameDown = (kind: 'move' | 'width') => (e: React.PointerEvent) => {
+    if (kind === 'move' && e.target !== e.currentTarget) return
+    const ed = s.editing
+    if (!ed) return
+    e.preventDefault()
+    e.stopPropagation()
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      // Zeiger schon beendet
+    }
+    frameDrag.current = { id: e.pointerId, kind, start: clientToSlide(e.clientX, e.clientY), el0: ed.el }
+  }
+  const onFrameMove = (e: React.PointerEvent) => {
+    const d = frameDrag.current
+    if (!d || d.id !== e.pointerId) return
+    const p = clientToSlide(e.clientX, e.clientY)
+    if (d.kind === 'move') {
+      updateText({ x: d.el0.x + p.x - d.start.x, y: d.el0.y + p.y - d.start.y })
+    } else {
+      const u = (p.x - d.el0.x) * Math.cos(d.el0.rotation) + (p.y - d.el0.y) * Math.sin(d.el0.rotation)
+      updateText({ width: Math.max(TEXT_MIN_WIDTH, u) })
+    }
+  }
+  const onFrameUp = (e: React.PointerEvent) => {
+    if (frameDrag.current?.id === e.pointerId) frameDrag.current = null
   }
 
   /**
@@ -597,12 +781,12 @@ export default function SlideCanvas({
     const hb = boundsOf(points)
     const pad = Math.max(60, hb.maxX - hb.minX, hb.maxY - hb.minY)
     const near = (p: Pt) => p.x >= hb.minX - pad && p.x <= hb.maxX + pad && p.y >= hb.minY - pad && p.y <= hb.maxY + pad
-    const owners: SlideElement[] = []
+    const owners: DrawnElement[] = []
     const targets: HeadTarget[] = []
     for (const el of activeElements()) {
       let ts: HeadTarget[]
       if (el.type === 'shape') ts = shapeTargets(el.geometry)
-      else if (near(el.points[0]) || near(el.points[el.points.length - 1])) ts = strokeTargets(el.points)
+      else if (el.type === 'stroke' && (near(el.points[0]) || near(el.points[el.points.length - 1]))) ts = strokeTargets(el.points)
       else continue
       for (const t of ts) {
         if (!near(t.end)) continue
@@ -640,6 +824,16 @@ export default function SlideCanvas({
   // Neu zeichnen, wenn sich die Slide ändert (neuer Strich, Rückgängig, Slide-Wechsel)
   useLayoutEffect(() => {
     invalidate(true, false)
+    // Bilder nachladen; danach neu zeichnen
+    if (!slideImagesReady(slide)) {
+      void ensureSlideImages(slide).then(() => {
+        s.rendered = null
+        invalidate(true, false)
+      })
+    }
+    // Textbox einer anderen Slide/Ebene übernehmen
+    const ed = s.editing
+    if (ed && (ed.slideId !== slide.id || ed.layerId !== activeLayerId || layerBlocked)) commitText()
     // Auswahl an die neue Slide anpassen
     const sel = s.sel
     if (!sel) return
@@ -659,10 +853,43 @@ export default function SlideCanvas({
     }
   }, [slide, activeLayerId, layerBlocked])
 
-  // Werkzeugwechsel hebt die Auswahl auf
+  // Werkzeugwechsel hebt die Auswahl auf und beendet die Textbearbeitung
   useEffect(() => {
     if (tool.id !== 'lasso') clearSelection()
+    if (tool.id !== 'text') commitText()
   }, [tool.id])
+
+  // Format aus der Werkzeugleiste gilt für die bearbeitete Textbox
+  useEffect(() => {
+    const e = s.editing?.el
+    if (!e || tool.id !== 'text') return
+    const st = textStyleOf(tool)
+    if (e.color === st.color && e.fontSize === st.fontSize && e.bold === st.bold && e.italic === st.italic && e.align === st.align) return
+    updateText(st)
+  }, [tool.id, tool.color, tool.width, tool.text.bold, tool.text.italic, tool.text.align])
+
+  // Höhe und Lage des Eingabefelds nach jeder Texteingabe anpassen
+  useLayoutEffect(() => positionEditor(), [editing])
+
+  // Antippen außerhalb (Leisten, Bibliothek …) beendet die Textbearbeitung – nicht die Werkzeugleiste
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      if (!s.editing) return
+      const t = e.target as Element
+      if (editorRef.current?.contains(t) || containerRef.current?.contains(t) || t.closest?.('.toolbar')) return
+      commitText()
+    }
+    window.addEventListener('pointerdown', onDown, true)
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true)
+      commitText()
+    }
+  }, [])
+
+  // Auswahl von außen (eingefügtes Bild)
+  useEffect(() => {
+    if (selectRequest) setSelection(selectRequest.ids)
+  }, [selectRequest?.token])
 
   useEffect(() => {
     if (fitRequest > 0) fit()
@@ -902,6 +1129,11 @@ export default function SlideCanvas({
           finishManip(true)
           s.touchManip = -1
         }
+        // Text-Werkzeug: Antippen legt eine Textbox an bzw. öffnet sie (beim Abheben)
+        if (s.tool.id === 'text') {
+          s.textDown = { id: e.pointerId, x: e.clientX, y: e.clientY }
+          return
+        }
         s.penId = e.pointerId
         s.penStart = e.timeStamp
         s.lastStamp = e.timeStamp
@@ -1088,6 +1320,12 @@ export default function SlideCanvas({
     }
 
     const onPointerUp = (e: PointerEvent, cancelled = false) => {
+      const td = s.textDown
+      if (td && td.id === e.pointerId) {
+        s.textDown = null
+        if (!cancelled && Math.hypot(e.clientX - td.x, e.clientY - td.y) <= TAP_MAX_MOVE) textTap(toSlide(e.clientX, e.clientY))
+        return
+      }
       if (e.pointerId === s.penId) {
         finishStroke(cancelled)
         return
@@ -1108,9 +1346,16 @@ export default function SlideCanvas({
         s.pinch = null
         endGesture()
         if (!cancelled && tap && !tap.moved && e.timeStamp - tap.startTime < TAP_MAX_MS) {
-          if (tap.maxFingers === 1) clearSelection()
-          else if (tap.maxFingers === 2) s.callbacks.onUndo()
-          else if (tap.maxFingers === 3) s.callbacks.onRedo()
+          if (tap.maxFingers === 1) {
+            if (s.tool.id === 'text') textTap({ x: (t.startX - s.view.x) / s.view.scale, y: (t.startY - s.view.y) / s.view.scale })
+            else clearSelection()
+          } else if (tap.maxFingers === 2) {
+            commitText()
+            s.callbacks.onUndo()
+          } else if (tap.maxFingers === 3) {
+            commitText()
+            s.callbacks.onRedo()
+          }
         }
         return
       }
@@ -1180,10 +1425,46 @@ export default function SlideCanvas({
 
   return (
     <>
-      <div ref={containerRef} className={`slide-canvas ${tool.id === 'lasso' ? 'lasso' : ''}`}>
+      <div ref={containerRef} className={`slide-canvas ${tool.id === 'lasso' || tool.id === 'text' ? tool.id : ''}`}>
         <canvas ref={baseRef} />
         <canvas ref={liveRef} />
       </div>
+      {editing && (
+        <div
+          ref={editorRef}
+          className="text-editor"
+          style={{ padding: TEXT_PAD }}
+          onPointerDown={onFrameDown('move')}
+          onPointerMove={onFrameMove}
+          onPointerUp={onFrameUp}
+          onPointerCancel={onFrameUp}
+        >
+          <textarea
+            ref={textareaRef}
+            className="text-editor-input"
+            value={editing.el.text}
+            rows={1}
+            onChange={(e) => updateText({ text: e.target.value })}
+            onKeyDown={(e) => e.key === 'Escape' && commitText()}
+            aria-label="Text der Textbox"
+            placeholder="Text"
+            style={{
+              fontFamily: TEXT_FONT_FAMILY,
+              lineHeight: TEXT_LINE_HEIGHT,
+              color: editing.el.color,
+              fontWeight: editing.el.bold ? 700 : 400,
+              fontStyle: editing.el.italic ? 'italic' : 'normal',
+              textAlign: editing.el.align,
+            }}
+          />
+          <div
+            className="text-width-handle"
+            style={{ right: TEXT_PAD - 16 }}
+            onPointerDown={onFrameDown('width')}
+            aria-label="Breite ändern"
+          />
+        </div>
+      )}
       {menu && (
         <div className="selection-menu" style={{ left: menu.x, top: menu.y }}>
           <div className="selection-menu-row">
@@ -1191,14 +1472,14 @@ export default function SlideCanvas({
               <DuplicateIcon />
               <span>Duplizieren</span>
             </button>
-            <button
+            {menu.colorable && <button
               className={`menu-btn ${colorsOpen ? 'toggled' : ''}`}
               onClick={() => setColorsOpen((o) => !o)}
               aria-label="Auswahl umfärben"
             >
               <span className="menu-color-dot" />
               <span>Farbe</span>
-            </button>
+            </button>}
             <button className="menu-btn danger" onClick={deleteSelection} aria-label="Auswahl löschen">
               <TrashIcon />
               <span>Löschen</span>

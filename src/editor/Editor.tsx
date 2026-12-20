@@ -2,11 +2,12 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import SlideCanvas from '../canvas/SlideCanvas'
 import { defaultActiveLayer } from '../model/factory'
 import { PresentationStore } from '../model/presentationStore'
-import type { Presentation } from '../model/types'
+import { SLIDE_HEIGHT, SLIDE_WIDTH, newId, type Background, type ImageElement, type Presentation } from '../model/types'
 import { AutoSaver, type SaveStatus } from '../storage/autosave'
 import { loadPresentation } from '../storage/db'
+import { ImageFormatError, releaseBitmaps, storeImageFile } from '../storage/images'
 import { alertDialog } from '../ui/dialog'
-import { BackIcon, FitIcon, LayersIcon, RedoIcon, SidebarIcon, UndoIcon } from './icons'
+import { BackIcon, BackgroundIcon, FitIcon, ImageIcon, LayersIcon, RedoIcon, SidebarIcon, UndoIcon } from './icons'
 import LayerPanel from './LayerPanel'
 import SlideSidebar from './SlideSidebar'
 import Toolbar from './Toolbar'
@@ -57,6 +58,9 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
   const [activeLayers, setActiveLayers] = useState<Record<string, string>>({})
   const [hint, setHint] = useState<string | null>(null)
   const hintTimer = useRef(0)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const [selectRequest, setSelectRequest] = useState<{ ids: string[]; token: number } | null>(null)
+  const [bgOpen, setBgOpen] = useState(false)
 
   const slide = doc.slides.find((s) => s.id === currentSlideId) ?? doc.slides[0]
   const layer = slide.layers.find((l) => l.id === activeLayers[slide.id]) ?? defaultActiveLayer(slide)
@@ -75,7 +79,10 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
   // Automatisch speichern
   useEffect(() => {
     saver.onStatus = setSaveStatus
-    return () => void saver.dispose()
+    return () => {
+      void saver.dispose()
+      releaseBitmaps()
+    }
   }, [saver])
   useEffect(() => saver.update(doc), [doc, saver])
 
@@ -89,7 +96,8 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
   // Tastatur am Computer: Strg+Z / Strg+Umschalt+Z / Strg+Y
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || (e.target as HTMLElement).tagName === 'INPUT') return
+      const tag = (e.target as HTMLElement).tagName
+      if (!(e.ctrlKey || e.metaKey) || tag === 'INPUT' || tag === 'TEXTAREA') return
       const key = e.key.toLowerCase()
       if (key === 'z' && !e.shiftKey) store.undo()
       else if ((key === 'z' && e.shiftKey) || key === 'y') store.redo()
@@ -108,6 +116,37 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
   const commitTitle = () => {
     if (titleDraft !== null) store.setTitle(titleDraft)
     setTitleDraft(null)
+  }
+
+  /** Bild aus der Fotos- oder Dateien-App: Mitte der aktiven Ebene, höchstens halbe Slide-Breite */
+  const insertImage = async (file: File) => {
+    if (layerBlocked) {
+      showHint(layerBlocked)
+      return
+    }
+    const slideId = slide.id
+    const layerId = layer.id
+    try {
+      const rec = await storeImageFile(file)
+      const k = Math.min(1, SLIDE_WIDTH / 2 / rec.width, (SLIDE_HEIGHT * 0.8) / rec.height)
+      const width = rec.width * k
+      const height = rec.height * k
+      const el: ImageElement = {
+        id: newId(),
+        type: 'image',
+        x: (SLIDE_WIDTH - width) / 2,
+        y: (SLIDE_HEIGHT - height) / 2,
+        width,
+        height,
+        rotation: 0,
+        imageId: rec.id,
+      }
+      store.addElement(slideId, layerId, el)
+      setSelectRequest({ ids: [el.id], token: Date.now() })
+    } catch (e) {
+      const msg = e instanceof ImageFormatError ? e.message : String((e as Error)?.message ?? e)
+      void alertDialog('Bild konnte nicht eingefügt werden', msg)
+    }
   }
 
   const slideIndex = doc.slides.indexOf(slide)
@@ -145,6 +184,38 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
           <button className="icon-btn" onClick={() => store.redo()} disabled={!canRedo} aria-label="Wiederholen" title="Wiederholen">
             <RedoIcon />
           </button>
+          <button className="icon-btn" onClick={() => fileRef.current?.click()} aria-label="Bild einfügen" title="Bild einfügen">
+            <ImageIcon />
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/jpeg,image/png"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              e.target.value = ''
+              if (file) void insertImage(file)
+            }}
+          />
+          <div className="popover-anchor">
+            <button
+              className={`icon-btn ${bgOpen ? 'toggled' : ''}`}
+              onClick={() => setBgOpen((o) => !o)}
+              aria-label="Hintergrund der Slide"
+              aria-expanded={bgOpen}
+              title="Hintergrund"
+            >
+              <BackgroundIcon />
+            </button>
+            {bgOpen && (
+              <BackgroundPicker
+                value={slide.background}
+                onChange={(bg) => store.setBackground(slide.id, bg)}
+                onClose={() => setBgOpen(false)}
+              />
+            )}
+          </div>
           <button className="icon-btn" onClick={() => setFitRequest((n) => n + 1)} aria-label="Slide einpassen" title="Slide einpassen">
             <FitIcon />
           </button>
@@ -175,6 +246,9 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
             fitRequest={fitRequest}
             onElementAdd={(element) => store.addElement(slide.id, layer.id, element)}
             onLayerReplace={(elements) => store.setLayerElements(slide.id, layer.id, elements)}
+            onLayerUpdate={(slideId, layerId, fn) => store.updateLayerElements(slideId, layerId, fn)}
+            onTextStyle={toolActions.setTextStyle}
+            selectRequest={selectRequest}
             onHint={showHint}
             onUndo={() => store.undo()}
             onRedo={() => store.redo()}
@@ -195,6 +269,41 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
           />
         )}
       </div>
+    </div>
+  )
+}
+
+const BACKGROUNDS: { value: Background; label: string }[] = [
+  { value: 'white', label: 'Weiß' },
+  { value: 'grid', label: 'Kariert' },
+  { value: 'dots', label: 'Punkte' },
+  { value: 'lines', label: 'Linien' },
+]
+
+function BackgroundPicker({ value, onChange, onClose }: { value: Background; onChange(bg: Background): void; onClose(): void }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      const anchor = ref.current?.parentElement
+      if (anchor && e.target instanceof Node && !anchor.contains(e.target)) onClose()
+    }
+    window.addEventListener('pointerdown', onDown, true)
+    return () => window.removeEventListener('pointerdown', onDown, true)
+  }, [onClose])
+  return (
+    <div ref={ref} className="popover bg-picker" role="radiogroup" aria-label="Hintergrund der Slide">
+      {BACKGROUNDS.map((b) => (
+        <button
+          key={b.value}
+          role="radio"
+          aria-checked={b.value === value}
+          className={`bg-option ${b.value === value ? 'active' : ''}`}
+          onClick={() => onChange(b.value)}
+        >
+          <span className={`bg-preview bg-${b.value}`} />
+          <span>{b.label}</span>
+        </button>
+      ))}
     </div>
   )
 }

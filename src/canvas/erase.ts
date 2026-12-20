@@ -1,4 +1,4 @@
-import { newId, type Pt, type SlideElement, type StrokePoint } from '../model/types'
+import { isDrawn, newId, type Pt, type SlideElement, type StrokePoint } from '../model/types'
 import { elementPoints } from './shapeGeometry'
 
 /**
@@ -88,8 +88,12 @@ function nearBox(stroke: SlideElement, from: { x: number; y: number }, to: { x: 
   )
 }
 
-/** Wird der Strich von der Radiererbewegung from→to mit Radius r getroffen? */
+/**
+ * Wird der Strich von der Radiererbewegung from→to mit Radius r getroffen?
+ * Textboxen und Bilder radiert der Radierer nicht (sie werden über die Auswahl gelöscht).
+ */
 export function hits(stroke: SlideElement, from: Pt, to: Pt, r: number) {
+  if (!isDrawn(stroke)) return false
   const reach = r + stroke.width / 2
   if (!nearBox(stroke, from, to, reach)) return false
   const pts = pointsOf(stroke)

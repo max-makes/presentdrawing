@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { EraserIcon, GripIcon, LassoIcon, MarkerIcon, PenIcon, PencilIcon, ShapesIcon } from './icons'
+import { AlignIcon, EraserIcon, GripIcon, LassoIcon, MarkerIcon, PenIcon, PencilIcon, ShapesIcon, TextIcon } from './icons'
 import { STANDARD_COLORS, TOOL_LABELS, WIDTHS, hasColor, type ToolId, type ToolState, type useTools } from './tools'
 
 type Actions = ReturnType<typeof useTools>[1]
@@ -9,10 +9,21 @@ const TOOL_ICONS: Record<ToolId, () => React.JSX.Element> = {
   marker: MarkerIcon,
   pencil: PencilIcon,
   shape: ShapesIcon,
+  text: TextIcon,
   eraser: EraserIcon,
   lasso: LassoIcon,
 }
-const TOOL_ORDER: ToolId[] = ['pen', 'marker', 'pencil', 'shape', 'eraser', 'lasso']
+const TOOL_ORDER: ToolId[] = ['pen', 'marker', 'pencil', 'shape', 'text', 'eraser', 'lasso']
+const NEXT_ALIGN = { left: 'center', center: 'right', right: 'left' } as const
+const ALIGN_LABEL = { left: 'links', center: 'zentriert', right: 'rechts' }
+
+/**
+ * Tippen auf die Leiste soll die Textbox nicht verlassen (Tastatur bleibt offen):
+ * Fokuswechsel verhindern – außer bei Eingabefeldern (Farbwähler, Regler).
+ */
+function keepFocus(e: React.PointerEvent | React.MouseEvent) {
+  if (!(e.target instanceof HTMLInputElement) && !(e.target as HTMLElement).closest?.('label')) e.preventDefault()
+}
 
 const POS_KEY = 'presentdrawing.toolbarPos.v1'
 
@@ -38,6 +49,7 @@ export default function Toolbar({ state, actions }: { state: ToolState; actions:
   const active = state.active
   const isEraser = active === 'eraser'
   const isLasso = active === 'lasso'
+  const isText = active === 'text'
   const settings = isEraser ? state.eraser : hasColor(active) ? state[active] : { width: 0 }
   const spec = WIDTHS[active]
 
@@ -96,7 +108,7 @@ export default function Toolbar({ state, actions }: { state: ToolState; actions:
   const style: CSSProperties = pos ? { left: pos.x, top: pos.y, bottom: 'auto', transform: 'none' } : {}
 
   return (
-    <div ref={barRef} className="toolbar" style={style} role="toolbar" aria-label="Werkzeuge">
+    <div ref={barRef} className="toolbar" style={style} role="toolbar" aria-label="Werkzeuge" onMouseDown={keepFocus} onPointerDown={keepFocus}>
       <button
         className="grip"
         aria-label="Werkzeugleiste verschieben"
@@ -147,16 +159,56 @@ export default function Toolbar({ state, actions }: { state: ToolState; actions:
         </button>
       )}
 
-      {!isLasso && spec.presets.map((w, i) => (
-        <button
-          key={i}
-          className={`width-btn ${w === settings.width ? 'active' : ''}`}
-          onClick={() => actions.setWidth(w)}
-          aria-label={`Stärke ${['fein', 'mittel', 'dick'][i]}`}
-        >
-          <span style={{ width: 4 + i * 5, height: 4 + i * 5 }} />
-        </button>
-      ))}
+      {isText ? (
+        <>
+          {spec.presets.map((w, i) => (
+            <button
+              key={i}
+              className={`width-btn size-btn ${w === settings.width ? 'active' : ''}`}
+              onClick={() => actions.setWidth(w)}
+              aria-label={`Schriftgröße ${['klein', 'mittel', 'groß'][i]}`}
+            >
+              <span style={{ fontSize: 12 + i * 5 }}>A</span>
+            </button>
+          ))}
+          <button
+            className={`width-btn style-btn ${state.text.bold ? 'active' : ''}`}
+            onClick={() => actions.setTextStyle({ bold: !state.text.bold })}
+            aria-label="Fett"
+            aria-pressed={state.text.bold}
+          >
+            <b>B</b>
+          </button>
+          <button
+            className={`width-btn style-btn ${state.text.italic ? 'active' : ''}`}
+            onClick={() => actions.setTextStyle({ italic: !state.text.italic })}
+            aria-label="Kursiv"
+            aria-pressed={state.text.italic}
+          >
+            <i>I</i>
+          </button>
+          <button
+            className="width-btn style-btn"
+            onClick={() => actions.setTextStyle({ align: NEXT_ALIGN[state.text.align] })}
+            aria-label={`Ausrichtung: ${ALIGN_LABEL[state.text.align]}`}
+            title={`Ausrichtung: ${ALIGN_LABEL[state.text.align]}`}
+          >
+            <AlignIcon align={state.text.align} />
+          </button>
+        </>
+      ) : (
+        !isLasso &&
+        spec.presets.map((w, i) => (
+          <button
+            key={i}
+            className={`width-btn ${w === settings.width ? 'active' : ''}`}
+            onClick={() => actions.setWidth(w)}
+            aria-label={`Stärke ${['fein', 'mittel', 'dick'][i]}`}
+          >
+            <span style={{ width: 4 + i * 5, height: 4 + i * 5 }} />
+          </button>
+        ))
+      )}
 
       {panelOpen && (
         <ToolPanel
@@ -290,7 +342,7 @@ function ToolPanel({
       )}
 
       <div className="panel-label">
-        {isEraser ? 'Größe' : 'Stärke'}: {Math.round(settings.width)}
+        {isEraser ? 'Größe' : active === 'text' ? 'Schriftgröße' : 'Stärke'}: {Math.round(settings.width)}
       </div>
       <div className="width-row">
         {spec.presets.map((w, i) => (

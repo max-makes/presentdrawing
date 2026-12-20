@@ -1,4 +1,5 @@
-import type { Pt, Shape, ShapeGeometry, SlideElement } from '../model/types'
+import type { ImageElement, Pt, Shape, ShapeGeometry, SlideElement, TextBox } from '../model/types'
+import { textHeight } from '../render/textLayout'
 
 /** Größe der Pfeilspitze abhängig von Linienbreite und Länge */
 export function arrowHead(a: Pt, b: Pt, width: number): [Pt, Pt] {
@@ -134,8 +135,50 @@ export function shapeOutline(g: ShapeGeometry, width = 0): Pt[] {
 }
 
 /** Punkte eines beliebigen Elements (Striche: Stiftpunkte, Formen: Umriss) */
+/** Textbox oder Bild: Breite und Höhe des (ungedrehten) Rechtecks */
+export function boxSize(el: TextBox | ImageElement) {
+  return el.type === 'text' ? { w: el.width, h: textHeight(el) } : { w: el.width, h: el.height }
+}
+
+/** Punkt im Rechteck (u, v ab linker oberer Ecke) → Slide */
+export function boxPoint(el: TextBox | ImageElement, u: number, v: number): Pt {
+  const c = Math.cos(el.rotation)
+  const s = Math.sin(el.rotation)
+  return { x: el.x + u * c - v * s, y: el.y + u * s + v * c }
+}
+
+/** Ecken: oben links, oben rechts, unten rechts, unten links */
+export function boxCorners(el: TextBox | ImageElement): Pt[] {
+  const { w, h } = boxSize(el)
+  return [boxPoint(el, 0, 0), boxPoint(el, w, 0), boxPoint(el, w, h), boxPoint(el, 0, h)]
+}
+
+/** Liegt p im (gedrehten) Rechteck, mit Rand pad? */
+export function boxContains(el: TextBox | ImageElement, p: Pt, pad = 0) {
+  const { w, h } = boxSize(el)
+  const c = Math.cos(el.rotation)
+  const s = Math.sin(el.rotation)
+  const dx = p.x - el.x
+  const dy = p.y - el.y
+  const u = dx * c + dy * s
+  const v = -dx * s + dy * c
+  return u >= -pad && u <= w + pad && v >= -pad && v <= h + pad
+}
+
+const gridCache = new WeakMap<SlideElement, Pt[]>()
+
+/** Punkte des Elements: Strichpunkte, Formumriss bzw. ein Punktraster über Textbox und Bild (für das Lasso) */
 export function elementPoints(el: SlideElement): Pt[] {
-  return el.type === 'stroke' ? el.points : shapeOutline(el.geometry, el.width)
+  if (el.type === 'stroke') return el.points
+  if (el.type === 'shape') return shapeOutline(el.geometry, el.width)
+  let pts = gridCache.get(el)
+  if (!pts) {
+    const { w, h } = boxSize(el)
+    pts = []
+    for (let i = 0; i <= 6; i++) for (let j = 0; j <= 6; j++) pts.push(boxPoint(el, (w * i) / 6, (h * j) / 6))
+    gridCache.set(el, pts)
+  }
+  return pts
 }
 
 export interface Bounds {
@@ -161,6 +204,7 @@ export function boundsOf(points: Pt[], pad = 0): Bounds {
 }
 
 export function elementBounds(el: SlideElement): Bounds {
+  if (el.type === 'text' || el.type === 'image') return boundsOf(boxCorners(el))
   return boundsOf(elementPoints(el), el.width / 2)
 }
 
@@ -211,7 +255,21 @@ export function transformElement(el: SlideElement, m: Affine): SlideElement {
       }),
     }
   }
-  return { ...el, width: el.width * s, geometry: transformGeometry(el.geometry, m) }
+  if (el.type === 'shape') return { ...el, width: el.width * s, geometry: transformGeometry(el.geometry, m) }
+  // Textbox und Bild: Ecke abbilden, Größe skalieren, Drehung addieren
+  const q = applyAffine(m, el)
+  const rotation = normAngle(el.rotation + affineRotation(m))
+  // Runden: reines Drehen oder Verschieben lässt die Schriftgröße genau gleich
+  const r2 = (v: number) => Math.round(v * 100) / 100
+  if (el.type === 'text') return { ...el, x: r2(q.x), y: r2(q.y), rotation, width: r2(el.width * s), fontSize: r2(el.fontSize * s) }
+  return { ...el, x: r2(q.x), y: r2(q.y), rotation, width: r2(el.width * s), height: r2(el.height * s) }
+}
+
+/** Winkel auf −π…π bringen; fast gerade Winkel auf 0 runden */
+function normAngle(a: number) {
+  let r = Math.atan2(Math.sin(a), Math.cos(a))
+  if (Math.abs(r) < 1e-9) r = 0
+  return r
 }
 
 export function transformGeometry(g: ShapeGeometry, m: Affine): ShapeGeometry {

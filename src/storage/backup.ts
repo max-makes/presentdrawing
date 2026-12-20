@@ -1,14 +1,17 @@
-import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'fflate'
 import { clonePresentation } from '../model/factory'
 import { SCHEMA_VERSION, type Presentation } from '../model/types'
 import { canvasToBlob, renderThumbnail } from '../render/slideRender'
-import { META_LAST_BACKUP, db, loadPresentation, migrate, savePresentation, setMeta } from './db'
+import {
+  META_LAST_BACKUP, db, loadPresentation, migrate, savePresentation, setMeta, slideImageIds, type ImageRecord,
+} from './db'
+import { ensureSlideImages } from './images'
 
 /**
  * Backup als ZIP:
  *   manifest.json                  { format, formatVersion, schemaVersion, exportedAt, presentations: [id] }
  *   presentations/<id>.json        vollständige Präsentation (Slides, Ebenen, Elemente)
- *   images/<id>.<ext>              Bilder (ab Meilenstein 6)
+ *   images/<id>.jpg | .png         Bilder (ab Meilenstein 6), Angaben dazu im Manifest unter „images“
  */
 
 export const BACKUP_FORMAT = 'presentdrawing-backup'
@@ -20,17 +23,30 @@ interface Manifest {
   schemaVersion: number
   exportedAt: string
   presentations: string[]
+  /** Bilder: id → Typ und Größe in Pixeln (fehlt in Backups vor Meilenstein 6) */
+  images?: Record<string, { type: string; width: number; height: number }>
 }
+
+const extOf = (type: string) => (type === 'image/png' ? 'png' : 'jpg')
 
 export async function createBackup(ids?: string[]): Promise<Blob> {
   const allIds = ids ?? (await db.presentations.toCollection().primaryKeys())
-  const files: Record<string, Uint8Array> = {}
+  const files: Zippable = {}
   const exported: string[] = []
+  const imageIds = new Set<string>()
   for (const id of allIds) {
     const p = await loadPresentation(id)
     if (!p) continue
     files[`presentations/${p.id}.json`] = strToU8(JSON.stringify(p))
     exported.push(p.id)
+    for (const slide of p.slides) slideImageIds(slide).forEach((i) => imageIds.add(i))
+  }
+  const images: Manifest['images'] = {}
+  for (const rec of await db.images.bulkGet([...imageIds])) {
+    if (!rec) continue
+    // Bilder sind schon komprimiert: ohne erneute Kompression ablegen
+    files[`images/${rec.id}.${extOf(rec.type)}`] = [new Uint8Array(await rec.blob.arrayBuffer()), { level: 0 }]
+    images[rec.id] = { type: rec.type, width: rec.width, height: rec.height }
   }
   const manifest: Manifest = {
     format: BACKUP_FORMAT,
@@ -38,6 +54,7 @@ export async function createBackup(ids?: string[]): Promise<Blob> {
     schemaVersion: SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
     presentations: exported,
+    images,
   }
   files['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2))
   const zip = zipSync(files, { level: 6 })
@@ -85,6 +102,8 @@ export function safeFilename(name: string) {
 
 export interface BackupContent {
   presentations: Presentation[]
+  /** Bilder aus dem Backup, nach id */
+  images: Map<string, ImageRecord>
 }
 
 export async function readBackup(file: File): Promise<BackupContent> {
@@ -108,13 +127,24 @@ export async function readBackup(file: File): Promise<BackupContent> {
     if (!raw) throw new Error(`Präsentation ${id} fehlt im Backup.`)
     presentations.push(migrate(JSON.parse(strFromU8(raw)) as Presentation))
   }
-  return { presentations }
+  const images = new Map<string, ImageRecord>()
+  for (const [id, info] of Object.entries(manifest.images ?? {})) {
+    const raw = files[`images/${id}.${extOf(info.type)}`]
+    if (!raw) continue // fehlendes Bild: Platzhalter in der Präsentation
+    images.set(id, { id, blob: new Blob([raw as BlobPart], { type: info.type }), ...info })
+  }
+  return { presentations, images }
 }
 
 export type ImportMode = 'replace' | 'copy'
 
 /** Eine Präsentation aus dem Backup übernehmen (ersetzen oder als Kopie mit neuen ids). */
-export async function importPresentation(p: Presentation, mode: ImportMode | 'new') {
+export async function importPresentation(p: Presentation, mode: ImportMode | 'new', images: Map<string, ImageRecord>) {
+  // Bilder zuerst speichern (Kopien verweisen auf dieselben Bild-ids)
+  const needed = new Set(p.slides.flatMap(slideImageIds))
+  const recs = [...needed].map((id) => images.get(id)).filter((r): r is ImageRecord => !!r)
+  if (recs.length) await db.images.bulkPut(recs)
+  await ensureSlideImages(p.slides[0])
   const target = mode === 'copy' ? clonePresentation(p, `${p.title} (Kopie)`) : p
   const thumb = await canvasToBlob(renderThumbnail(target.slides[0], 384))
   await savePresentation(target, thumb)

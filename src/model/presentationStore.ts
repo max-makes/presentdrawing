@@ -1,5 +1,5 @@
 import { cloneSlide, newLayer, newSlide } from './factory'
-import type { Layer, Presentation, Slide, SlideElement } from './types'
+import type { Background, Layer, Presentation, Slide, SlideElement } from './types'
 
 /** Höchstens 10 Ebenen pro Slide */
 export const MAX_LAYERS = 10
@@ -75,6 +75,28 @@ export class PresentationStore {
     this.setLayerElements(slideId, layerId, [...layer.elements, element])
   }
 
+  /**
+   * Elementliste einer bestimmten Ebene aus dem aktuellen Stand berechnen (z. B. Textbox übernehmen,
+   * auch wenn inzwischen eine andere Slide angezeigt wird). Gibt fn dieselbe Liste zurück, passiert nichts.
+   */
+  updateLayerElements(slideId: string, layerId: string, fn: (elements: SlideElement[]) => SlideElement[]) {
+    const slide = this.doc.slides.find((s) => s.id === slideId)
+    const layer = slide?.layers.find((l) => l.id === layerId)
+    if (!layer) return
+    const next = fn(layer.elements)
+    if (next === layer.elements) return
+    this.updateSlide(slideId, (sl) => ({
+      ...sl,
+      layers: sl.layers.map((l) => (l.id === layerId ? { ...l, elements: next } : l)),
+    }), false)
+  }
+
+  setBackground(slideId: string, background: Background) {
+    const slide = this.doc.slides.find((s) => s.id === slideId)
+    if (!slide || slide.background === background) return
+    this.updateSlide(slideId, (sl) => ({ ...sl, background }))
+  }
+
   setTitle(title: string) {
     const t = title.trim() || 'Ohne Titel'
     if (t === this.doc.title) return
@@ -125,9 +147,9 @@ export class PresentationStore {
 
   // ---------- Slides ----------
 
-  /** Neue leere Slide nach der aktuellen */
+  /** Neue leere Slide nach der aktuellen (mit deren Hintergrund) */
   addSlide() {
-    const slide = newSlide()
+    const slide = { ...newSlide(), background: this.currentSlide.background }
     this.insertAfterCurrent(slide)
   }
 
@@ -183,9 +205,10 @@ export class PresentationStore {
     this.commit({ ...this.doc, slides }, slide.id)
   }
 
-  private updateSlide(slideId: string, fn: (s: Slide) => Slide) {
+  /** show: danach diese Slide anzeigen (sonst bleibt die aktuelle) */
+  private updateSlide(slideId: string, fn: (s: Slide) => Slide, show = true) {
     const slides = this.doc.slides.map((s) => (s.id === slideId ? fn(s) : s))
-    this.commit({ ...this.doc, slides }, slideId)
+    this.commit({ ...this.doc, slides }, show ? slideId : this.state.currentSlideId)
   }
 
   private commit(after: Presentation, currentAfter = this.state.currentSlideId) {

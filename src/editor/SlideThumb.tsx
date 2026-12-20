@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { SLIDE_HEIGHT, SLIDE_WIDTH, type Slide } from '../model/types'
 import { renderThumbnail } from '../render/slideRender'
+import { ensureSlideImages, slideImagesReady } from '../storage/images'
 
 const THUMB_W = 160
 const cache = new WeakMap<Slide, HTMLCanvasElement>()
@@ -35,13 +36,18 @@ export default function SlideThumb({ slide }: { slide: Slide }) {
     }
     const cached = cache.get(slide)
     if (cached) paint(cached)
-    else
-      enqueue(() => {
-        if (cancelled) return
-        const src = renderThumbnail(slide, THUMB_W, Math.min(2, window.devicePixelRatio || 1))
-        cache.set(slide, src)
-        paint(src)
-      })
+    else {
+      const job = () =>
+        enqueue(() => {
+          if (cancelled) return
+          const src = renderThumbnail(slide, THUMB_W, Math.min(2, window.devicePixelRatio || 1))
+          cache.set(slide, src)
+          paint(src)
+        })
+      // Erst zeichnen, wenn die Bilder der Slide geladen sind
+      if (slideImagesReady(slide)) job()
+      else void ensureSlideImages(slide).then(job)
+    }
     return () => {
       cancelled = true
     }
