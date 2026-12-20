@@ -18,12 +18,38 @@ function pathLength(pts: Pt[]) {
   return l
 }
 
-/** Gleichmäßig verteilte Punkte entlang des Pfads */
-function resample(pts: Pt[], n: number): Pt[] {
+/**
+ * Zitterpunkte entfernen (v. a. beim Halten am Strichende): Punkte, die näher als
+ * 1 % der Größe (mindestens 2 Einheiten) am zuletzt behaltenen Punkt liegen, entfallen.
+ */
+function denoise(pts: Pt[]): Pt[] {
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const p of pts) {
+    minX = Math.min(minX, p.x)
+    minY = Math.min(minY, p.y)
+    maxX = Math.max(maxX, p.x)
+    maxY = Math.max(maxY, p.y)
+  }
+  const step = Math.max(2, Math.max(maxX - minX, maxY - minY) * 0.01)
+  const out: Pt[] = [pts[0]]
+  for (let i = 1; i < pts.length; i++) {
+    if (dist(pts[i], out[out.length - 1]) >= step) out.push(pts[i])
+  }
+  const last = pts[pts.length - 1]
+  if (out.length === 1 || dist(last, out[out.length - 1]) > 0) out.push(last)
+  return out
+}
+
+/** Gleichmäßig verteilte Punkte entlang des Pfads (vorher entrauscht) */
+function resample(raw: Pt[], n: number): Pt[] {
+  const pts = denoise(raw)
   const total = pathLength(pts)
-  if (total === 0) return [pts[0]]
+  if (total === 0) return [{ x: pts[0].x, y: pts[0].y }]
   const step = total / (n - 1)
-  const out: Pt[] = [{ ...pts[0] }]
+  const out: Pt[] = [{ x: pts[0].x, y: pts[0].y }]
   let acc = 0
   let prev = pts[0]
   for (let i = 1; i < pts.length; i++) {
@@ -41,7 +67,7 @@ function resample(pts: Pt[], n: number): Pt[] {
     prev = cur
     cur = pts[i]
   }
-  while (out.length < n) out.push({ ...pts[pts.length - 1] })
+  while (out.length < n) out.push({ x: pts[pts.length - 1].x, y: pts[pts.length - 1].y })
   return out.slice(0, n)
 }
 
@@ -99,29 +125,46 @@ function recognizeLine(pts: Pt[]): ShapeGeometry | null {
   return { kind: 'line', a, b: { x: a.x + Math.cos(angle) * chord, y: a.y + Math.sin(angle) * chord } }
 }
 
+/** Richtungsänderung bei Punkt i über ein Fenster von k Punkten (0 = geradeaus, π = Umkehr) */
+function turnAt(pts: Pt[], i: number, k: number) {
+  const a = pts[i - k]
+  const b = pts[i]
+  const c = pts[i + k]
+  const t1 = Math.atan2(b.y - a.y, b.x - a.x)
+  const t2 = Math.atan2(c.y - b.y, c.x - b.x)
+  let turn = Math.abs(t2 - t1)
+  if (turn > Math.PI) turn = 2 * Math.PI - turn
+  return turn
+}
+
 /**
- * Pfeil in einem Zug: gerader Schaft bis zur Spitze (dem vom Anfang am weitesten entfernten Punkt),
- * danach die Spitze mit Strichen auf beiden Seiten des Schafts, die zurücklaufen.
+ * Pfeil in einem Zug: gerader Schaft bis zur Spitze (der ersten scharfen Umkehr),
+ * danach die Spitze mit Strichen, die schräg zurücklaufen – auf beiden Seiten des Schafts
+ * oder als einzelner gerader Widerhaken (der zweite folgt dann oft als eigener Strich).
  * Funktioniert für „Schaft, dann Spitze“ und (umgedreht geprüft) für „Spitze, dann Schaft“.
  */
 function arrowFrom(pts: Pt[]): ShapeGeometry | null {
+  const n = pts.length
   const start = pts[0]
-  let far = 0
-  let farIdx = 0
-  pts.forEach((p, i) => {
-    const d = dist(p, start)
-    if (d > far) {
-      far = d
-      farIdx = i
+  const k = 4
+  let turnIdx = -1
+  for (let i = Math.max(k, Math.floor(n * 0.25)); i < n - k; i++) {
+    if (turnAt(pts, i, k) > 100 * DEG) {
+      turnIdx = i
+      break
     }
-  })
-  // Die Spitze wird oft mehrfach besucht (hin und zurück zu den Widerhaken): ersten Besuch nehmen
-  const tipIdx = pts.findIndex((p) => dist(p, start) >= far * 0.97)
-  if (tipIdx < pts.length * 0.25 || tipIdx > pts.length - 4) return null
+  }
+  if (turnIdx < 0) return null
+  // Genaue Spitze: in der Umgebung der Umkehr der vom Anfang am weitesten entfernte Punkt
+  let tipIdx = turnIdx
+  for (let i = turnIdx - k; i <= Math.min(n - 1, turnIdx + k); i++) {
+    if (dist(pts[i], start) > dist(pts[tipIdx], start)) tipIdx = i
+  }
+  if (tipIdx > n - 4) return null
   const shaft = pts.slice(0, tipIdx + 1)
   const s = straightness(shaft)
   if (s.ratio < 0.9 || s.maxDev > Math.max(8, s.chord * 0.08)) return null
-  const tip = pts[farIdx]
+  const tip = pts[tipIdx]
   const tail = pts.slice(tipIdx)
   const tailLen = pathLength(tail)
   if (tailLen < s.chord * 0.08) return null
@@ -142,8 +185,28 @@ function arrowFrom(pts: Pt[]): ShapeGeometry | null {
     back += dx * ux + dy * uy
   }
   // Spitze links und rechts vom Schaft, im Mittel zurücklaufend
-  if (minLat > -side || maxLat < side || back / tail.length > -s.chord * 0.01) return null
+  if (back / tail.length > -s.chord * 0.01) return null
+  if (minLat <= -side && maxLat >= side) return { kind: 'arrow', a: start, b: tip }
+  // Nur ein Widerhaken (der zweite folgt oft als eigener Strich): gerade und schräg zurück
+  const end = tail[tail.length - 1]
+  const t = straightness(tail)
+  if (t.ratio < 0.85 || t.chord < s.chord * 0.08 || t.chord > s.chord * 0.5) return null
+  const cos = (-(end.x - tip.x) * ux - (end.y - tip.y) * uy) / (t.chord || 1)
+  const angle = Math.acos(Math.max(-1, Math.min(1, cos)))
+  if (angle < 10 * DEG || angle > 65 * DEG) return null
   return { kind: 'arrow', a: start, b: tip }
+}
+
+/**
+ * Einzelner Widerhaken: kurzer, gerader Strich. Ob er an ein Linienende passt,
+ * prüft der Aufrufer. Ergebnis: die beiden Endpunkte.
+ */
+export function recognizeBarb(raw: Pt[]): { p0: Pt; p1: Pt; length: number } | null {
+  if (raw.length < 2 || pathLength(raw) < MIN_LENGTH * 0.5) return null
+  const pts = resample(raw, RESAMPLE_N)
+  const s = straightness(pts)
+  if (s.ratio < 0.85 || s.maxDev > Math.max(6, s.chord * 0.12)) return null
+  return { p0: pts[0], p1: pts[pts.length - 1], length: s.chord }
 }
 
 function recognizeArrow(pts: Pt[]): ShapeGeometry | null {
@@ -185,6 +248,47 @@ export function recognizeArrowHead(raw: Pt[]): { tip: Pt; dir: Pt; size: number 
   const by = -(u1.y + u2.y)
   const bl = Math.hypot(bx, by) || 1
   return { tip: v, dir: { x: bx / bl, y: by / bl }, size: Math.max(leg1.chord, leg2.chord) }
+}
+
+export type LinearGeometry = { kind: 'line' | 'arrow'; a: Pt; b: Pt }
+
+/**
+ * Pfeilspitze an eine vorhandene Linie ansetzen: ein „V“ oder ein einzelner Widerhaken
+ * am Linienende. Bei einem Pfeil zählt nur seine Spitze (der Strich wird dort aufgenommen).
+ * Ergebnis: Index der passenden Linie und die neue Pfeil-Geometrie.
+ */
+export function matchArrowHead(raw: Pt[], lines: LinearGeometry[]): { index: number; geometry: LinearGeometry } | null {
+  const head = recognizeArrowHead(raw)
+  const barb = head ? null : recognizeBarb(raw)
+  if (!head && !barb) return null
+  let best: { index: number; geometry: LinearGeometry; d: number } | null = null
+  for (let index = 0; index < lines.length; index++) {
+    const g = lines[index]
+    const ends: [Pt, Pt][] = g.kind === 'arrow' ? [[g.b, g.a]] : [[g.b, g.a], [g.a, g.b]]
+    for (const [end, other] of ends) {
+      const len = dist(end, other) || 1
+      let d = Infinity
+      if (head) {
+        // Spitze nahe am Linienende und in Verlängerung der Linie ausgerichtet
+        const along = ((end.x - other.x) * head.dir.x + (end.y - other.y) * head.dir.y) / len
+        const dd = dist(end, head.tip)
+        if (dd <= Math.max(40, head.size * 0.9) && along >= 0.6) d = dd
+      } else if (barb && barb.length <= len * 0.7) {
+        // Ein Ende des Widerhakens am Linienende, das andere schräg zurück (10°–75°)
+        for (const [near, far] of [[barb.p0, barb.p1], [barb.p1, barb.p0]]) {
+          const dd = dist(near, end)
+          if (dd > Math.max(30, barb.length * 0.5)) continue
+          const wl = dist(far, end) || 1
+          const cos = ((far.x - end.x) * (other.x - end.x) + (far.y - end.y) * (other.y - end.y)) / (wl * len)
+          const angle = Math.acos(Math.max(-1, Math.min(1, cos)))
+          if (angle >= 10 * DEG && angle <= 75 * DEG) d = Math.min(d, dd)
+        }
+      }
+      if (d === Infinity || (best && best.d <= d)) continue
+      best = { index, geometry: { kind: 'arrow', a: other, b: end }, d }
+    }
+  }
+  return best && { index: best.index, geometry: best.geometry }
 }
 
 function quantile(values: number[], q: number) {

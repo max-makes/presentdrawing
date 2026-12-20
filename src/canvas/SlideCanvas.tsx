@@ -13,7 +13,7 @@ import {
   transformFrame, type Frame,
 } from './selection'
 import { IDENTITY, similarity, transformElement, type Affine } from './shapeGeometry'
-import { recognizeArrowHead, recognizeShape } from './shapeRecognize'
+import { matchArrowHead, recognizeShape, type LinearGeometry } from './shapeRecognize'
 import { drawLiveStroke } from './strokeRender'
 
 /** Abbildung Slide-Einheiten → CSS-Pixel: screen = slide * scale + offset */
@@ -35,7 +35,7 @@ interface Props {
   onElementAdd(element: SlideElement): void
   /** Neue Elementliste der aktiven Ebene (Radieren, Auswahl verändern; ein Rückgängig-Schritt) */
   onLayerReplace(elements: SlideElement[]): void
-  onBlocked(message: string): void
+  onHint(message: string): void
   onUndo(): void
   onRedo(): void
   /** Wird erhöht, um die Slide neu einzupassen. */
@@ -153,7 +153,7 @@ export default function SlideCanvas({
   colors,
   onElementAdd,
   onLayerReplace,
-  onBlocked,
+  onHint,
   onUndo,
   onRedo,
   fitRequest,
@@ -173,7 +173,7 @@ export default function SlideCanvas({
     activeLayerId,
     layerBlocked,
     tool,
-    callbacks: { onElementAdd, onLayerReplace, onBlocked, onUndo, onRedo },
+    callbacks: { onElementAdd, onLayerReplace, onHint, onUndo, onRedo },
     menu: null as MenuPos | null,
     sel: null as Selection | null,
     manip: null as Manip | null,
@@ -215,7 +215,7 @@ export default function SlideCanvas({
   s.activeLayerId = activeLayerId
   s.layerBlocked = layerBlocked
   s.tool = tool
-  s.callbacks = { onElementAdd, onLayerReplace, onBlocked, onUndo, onRedo }
+  s.callbacks = { onElementAdd, onLayerReplace, onHint, onUndo, onRedo }
 
   const activeElements = () => s.slide.layers.find((l) => l.id === s.activeLayerId)?.elements ?? []
 
@@ -578,24 +578,25 @@ export default function SlideCanvas({
    * vorhandenen Linie gezeichnet wurde und diese zum Pfeil macht.
    */
   const recognize = (points: Pt[], t: ActiveTool): { shape: Shape; replaces: string | null } | null => {
+    // Zuerst: Pfeilspitze („V“ oder einzelner Widerhaken) am Ende einer vorhandenen Linie
+    const attached = attachArrowHead(points)
+    if (attached) return { shape: attached, replaces: attached.id }
     const g = recognizeShape(points)
-    if (g) return { shape: makeShape(t, g), replaces: null }
-    const head = recognizeArrowHead(points)
-    if (!head) return null
-    let best: { shape: Shape; d: number } | null = null
-    for (const el of activeElements()) {
-      if (el.type !== 'shape' || el.geometry.kind !== 'line') continue
-      const { a, b } = el.geometry
-      for (const [end, other] of [[b, a], [a, b]] as const) {
-        const d = Math.hypot(end.x - head.tip.x, end.y - head.tip.y)
-        const len = Math.hypot(end.x - other.x, end.y - other.y) || 1
-        // Spitze nahe am Linienende und in Verlängerung der Linie ausgerichtet
-        const along = ((end.x - other.x) * head.dir.x + (end.y - other.y) * head.dir.y) / len
-        if (d > Math.max(40, head.size * 0.9) || along < 0.6) continue
-        if (!best || d < best.d) best = { shape: { ...el, geometry: { kind: 'arrow', a: other, b: end } }, d }
-      }
-    }
-    return best ? { shape: best.shape, replaces: best.shape.id } : null
+    return g ? { shape: makeShape(t, g), replaces: null } : null
+  }
+
+  /**
+   * Strich als Pfeilspitze an eine Linie (oder einen Pfeil) auf der aktiven Ebene ansetzen.
+   * Linie → wird zum Pfeil. Pfeil → der Strich wird von der vorhandenen Spitze aufgenommen.
+   */
+  const attachArrowHead = (points: Pt[]): Shape | null => {
+    const shapes = activeElements().filter(
+      (el): el is Shape => el.type === 'shape' && (el.geometry.kind === 'line' || el.geometry.kind === 'arrow'),
+    )
+    const m = matchArrowHead(points, shapes.map((el) => el.geometry as LinearGeometry))
+    if (!m) return null
+    const el = shapes[m.index]
+    return el.geometry.kind === 'arrow' ? el : { ...el, geometry: m.geometry }
   }
 
   const invalidate = (base = true, live = true) => {
@@ -873,7 +874,7 @@ export default function SlideCanvas({
         if (s.penId !== -1) return
         e.preventDefault()
         if (s.layerBlocked) {
-          s.callbacks.onBlocked(s.layerBlocked)
+          s.callbacks.onHint(s.layerBlocked)
           return
         }
         capture(e)
@@ -887,7 +888,9 @@ export default function SlideCanvas({
         s.points = [makePoint(e)]
         s.hover = null
         s.snapped = null
-        const grab = grabAt(s.points[0])
+        // Mit dem Stift werden Griffe nur im Lasso-Werkzeug gezogen; sonst wird immer gezeichnet
+        // (z. B. eine Pfeilspitze direkt am Ende der eben erkannten Linie). Finger ziehen Griffe immer.
+        const grab = s.tool.id === 'lasso' ? grabAt(s.points[0]) : null
         if (grab) {
           startManip(grab, s.points[0])
         } else {
@@ -1029,7 +1032,10 @@ export default function SlideCanvas({
         }
         if (shape) {
           const sh0 = shape
-          if (replaces) s.callbacks.onLayerReplace(activeElements().map((e) => (e.id === replaces ? sh0 : e)))
+          // Unveränderter Pfeil: der Strich wurde von der vorhandenen Spitze aufgenommen
+          const unchanged = activeElements().includes(sh0)
+          if (unchanged) invalidate(true, true)
+          else if (replaces) s.callbacks.onLayerReplace(activeElements().map((e) => (e.id === replaces ? sh0 : e)))
           else s.callbacks.onElementAdd(shape)
           // Neue Form gleich zum Anpassen an den Griffen auswählen
           const sh = shape
@@ -1041,6 +1047,7 @@ export default function SlideCanvas({
             elements: [],
           }
         } else {
+          if (t.id === 'shape') s.callbacks.onHint('Keine Form erkannt – der Strich bleibt, wie er ist.')
           s.callbacks.onElementAdd({
             id: newId(),
             type: 'stroke',

@@ -175,7 +175,7 @@ function Editor({ initial, onBack }: { initial: Presentation; onBack(): void }) 
             fitRequest={fitRequest}
             onElementAdd={(element) => store.addElement(slide.id, layer.id, element)}
             onLayerReplace={(elements) => store.setLayerElements(slide.id, layer.id, elements)}
-            onBlocked={showHint}
+            onHint={showHint}
             onUndo={() => store.undo()}
             onRedo={() => store.redo()}
           />
