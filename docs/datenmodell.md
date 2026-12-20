@@ -37,18 +37,27 @@ Der Punkt des `pointerup`-Ereignisses wird nicht gespeichert, da er Druck 0 meld
 
 ### Darstellung Stift (`pen`)
 
-Umriss mit [perfect-freehand](https://github.com/steveruizok/perfect-freehand) aus `[x, y, druck]`:
+Gerendert wird mit [perfect-freehand](https://github.com/steveruizok/perfect-freehand). Die Rohdaten werden **nur für die Darstellung** aufbereitet (`prepareInput` in `src/canvas/strokeRender.ts`), gespeichert bleiben die Originalpunkte:
+
+1. **Druckkurve:** `p' = 0,1 + 0,9 · clamp(p, 0, 1)^1,2`
+2. **Druck glätten:** gleitendes Mittel, neuer Wert mit Gewicht 0,2
+3. **Punkte zusammenfassen:** Punkte näher als `max(0,75; 0,15 · width)` am vorigen werden verworfen (nur ihr Druck fließt ein)
+4. **Position glätten:** zwei Durchläufe eines 1-2-1-Filters, Anfangs- und Endpunkt bleiben fest
+
+Grund: Der Pencil liefert bis zu 240 Punkte/s, auf ganze Bildschirmpixel gerundet und mit leicht schwankendem Druck. Ohne Aufbereitung entstehen bei langsamen, leichten Strichen ausgefranste Ränder und Kerben (sich selbst kreuzender Umriss).
+
+Optionen für perfect-freehand:
 
 | Option | Wert |
 | --- | --- |
 | `size` | `width` |
-| `thinning` | 0,75 (stark druckabhängig) |
-| `smoothing` | 0,5 |
-| `streamline` | 0,3 |
+| `thinning` | 0,65 |
+| `smoothing` | 0,6 |
+| `streamline` | 0,45 |
 | `simulatePressure` | false (echter Pencil-Druck) |
 | Kappen | rund an Anfang und Ende |
 
-Druckkurve vor der Übergabe: `p' = clamp(p, 0.02, 1) ^ 1.3`.
+Testseite mit nachgestellten Pencil-Daten: `npm run dev`, dann `/dev/stroke-test.html` öffnen.
 
 ## Rückgängig / Wiederholen
 
